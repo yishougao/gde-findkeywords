@@ -1,0 +1,10 @@
+.env
+.usage-ledger.json
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+dist/
+output/*/
+!output/.gitkeep

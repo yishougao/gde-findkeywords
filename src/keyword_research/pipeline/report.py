@@ -1,0 +1,107 @@
+"""pipeline/report.py — Phase Deliver: 写 {output_root}/{category}/{candidates.json,
+clusters.md,competitor-signals.md}（spec Requirement 6：只写输出目录，绝不碰
+任何项目的 src/content/）。
+
+输出根默认是相对路径 output/（按运行时 CWD 解析）：装成命令后源码在
+site-packages 里，不能把输出写进安装目录。测试 monkeypatch OUTPUT_ROOT 指向
+tmp_path；CLI 用 --output-dir 覆盖。"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+OUTPUT_ROOT = Path("output")
+
+
+def render_clusters_md(category: str, clusters: list[dict]) -> str:
+    lines = [f"# {category} — Keyword Clusters", ""]
+    for cluster in sorted(clusters, key=lambda c: -len(c["candidates"])):
+        lines.append(f"## {cluster['cluster_label']} ({len(cluster['candidates'])} candidates)")
+        lines.append("")
+        for cand in cluster["candidates"]:
+            tags = "/".join(cand.get("intent_tags", [])) or "untagged"
+            geo = " · GEO-friendly" if cand.get("geo_friendly") else ""
+            review_note = ""
+            if cand.get("difficulty_label") in ("Estimated", "N/A"):
+                review_note = " — _建议人工用 WebSearch/WebFetch 复核_"
+            lines.append(
+                f"- **{cand['text']}** — {tags}{geo} — difficulty: "
+                f"{cand.get('difficulty_label', 'N/A')}{review_note}"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_competitor_signals_md(category: str, candidates: list[dict], category_context: dict) -> str:
+    lines = [f"# {category} — Competitor & Attention Signals", ""]
+    lines.append("## Category-level attention (Wikimedia Pageviews)")
+    lines.append(f"- status: {category_context.get('status')}")
+    if category_context.get("total_views") is not None:
+        lines.append(f"- total views (recent window, proxy): {category_context['total_views']}")
+    lines.append(f"- note: {category_context.get('note', '')}")
+    lines.append("")
+    lines.append("## Per-candidate competitor domains (Firecrawl SERP)")
+
+    firecrawl_statuses = {
+        cand.get("signals", {}).get("firecrawl", {}).get("status") for cand in candidates
+    }
+    if "ok" not in firecrawl_statuses and firecrawl_statuses & {"quota_exceeded", "skipped_degraded"}:
+        lines.append(
+            "_Firecrawl SERP search was unavailable for this entire run "
+            "(quota exhausted) — no competitor domains were collected. "
+            "All candidates in this run are labeled Estimated._"
+        )
+    elif "ok" not in firecrawl_statuses and firecrawl_statuses & {"transient_failure_after_retry"}:
+        lines.append(
+            "_Firecrawl SERP search failed for every candidate in this run "
+            "(transient errors after retry) — no competitor domains were "
+            "collected._"
+        )
+
+    for cand in candidates:
+        domains = cand.get("signals", {}).get("firecrawl", {}).get("competitor_domains", [])
+        if domains:
+            lines.append(f"- **{cand['text']}**: {', '.join(domains)}")
+    return "\n".join(lines)
+
+
+def write_report(
+    category: str,
+    candidates: list[dict],
+    clusters: list[dict],
+    category_context: dict,
+    snapshot: bool = False,
+    output_root: Path = OUTPUT_ROOT,
+    gap_stats: dict | None = None,
+) -> None:
+    """gap_stats 由 pipeline.gap.analyze 返回；active=True 时额外写 gap.md
+    （选题排期报告）。不传或未激活时行为与原版三文件完全一致。"""
+    category_dir = output_root / category
+    category_dir.mkdir(parents=True, exist_ok=True)
+
+    (category_dir / "candidates.json").write_text(
+        json.dumps(candidates, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    (category_dir / "clusters.md").write_text(
+        render_clusters_md(category, clusters), encoding="utf-8"
+    )
+    (category_dir / "competitor-signals.md").write_text(
+        render_competitor_signals_md(category, candidates, category_context), encoding="utf-8"
+    )
+
+    written = ["candidates.json", "clusters.md", "competitor-signals.md"]
+    if gap_stats and gap_stats.get("active"):
+        from . import gap  # 局部 import 避免 report↔gap 无谓的模块级耦合
+        (category_dir / "gap.md").write_text(
+            gap.render_gap_md(category, candidates, gap_stats), encoding="utf-8"
+        )
+        written.append("gap.md")
+
+    if snapshot:
+        snap_dir = category_dir / "history" / dt.date.today().isoformat()
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        for name in written:
+            (snap_dir / name).write_text(
+                (category_dir / name).read_text(encoding="utf-8"), encoding="utf-8"
+            )

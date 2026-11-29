@@ -1,0 +1,26 @@
+[project]
+name = "keyword-research"
+version = "0.1.0"
+description = "关键词研究流水线：seed → autocomplete 扩展 → classify → score → cluster → report（可选内容缺口分析）。"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }  # connectors vendor 自 Apache-2.0 上游，见 VENDOR.md
+dependencies = []  # 运行时仅标准库（vendored connectors 均 stdlib-only）
+
+[project.scripts]
+keyword-research = "keyword_research.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/keyword_research"]
+
+[tool.pytest.ini_options]
+# src 布局：不安装也能直接 pytest；安装后（uv tool install）走 site-packages。
+pythonpath = ["src"]
+testpaths = ["tests"]

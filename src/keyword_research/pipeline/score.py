@@ -1,0 +1,150 @@
+# scripts/keyword-research/pipeline/score.py
+"""pipeline/score.py — Phase Score + GEO-Check: 信号聚合 + Measured/
+Estimated 标注（spec Requirement 2）+ 优雅降级（spec Requirement 5）。
+
+pageviews 信号按品类整体调用一次而不是逐条候选词调用——见本计划"关键实现事
+实"第 5 条：pageviews.py 需要精确的 Wikipedia 条目标题，本模块未 vendor 负责
+名称解析的 kg.py，逐条候选词调用绝大多数会 404，只会浪费额度配额。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..connectors import openpagerank, pageviews
+from ..connectors._errors import QuotaExceededError, TransientError, firecrawl_search
+from . import usage_ledger
+
+# 额度台账写运行目录（CWD）而不是源码目录：装成命令后源码在 site-packages 里，
+# 不可写也不该写。测试 monkeypatch 本属性指向 tmp_path。
+LEDGER_PATH = Path(".usage-ledger.json")
+
+
+def extract_competitor_domains(firecrawl_result: dict | None, limit: int = 5) -> list[str]:
+    """防御式解析 Firecrawl /search 响应里的竞品域名。
+
+    响应信封的确切结构在撰写本函数时未经真实网络调用验证（见本计划"关键实现
+    事实"第 7 条）——依次尝试几种可能的 key 路径，解析不出就返回空列表而不是
+    抛异常，让这一个信号缺失而不是让整条流水线崩溃。如果 Task 1.6/11.1 的真实
+    调用发现了另一种信封结构，在这里补充对应的 key 路径。
+    """
+    data = (firecrawl_result or {}).get("data") or {}
+    items = []
+    if isinstance(data, dict):
+        for key in ("web", "data", "results"):
+            value = data.get(key)
+            if isinstance(value, list):
+                items = value
+                break
+    elif isinstance(data, list):
+        items = data
+
+    domains: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url") or item.get("link")
+        if not isinstance(url, str) or not url:
+            continue
+        host = urlsplit(url).netloc.lower()
+        if host and host not in seen:
+            seen.add(host)
+            domains.append(host)
+        if len(domains) >= limit:
+            break
+    return domains
+
+
+# 连续瞬时失败熔断阈值。实测背景：Firecrawl keyless 层限流（HTTP 429）时会带
+# Retry-After: 30，_http 内部退避后 _errors 再重试一次，单个候选词要 ~125s——
+# 若把 429 一律当"只影响单个词的瞬时错误"，85 词的整轮要跑 3 小时。单次抖动
+# 仍然只降级当前词（计数不达阈值就不熔断，原行为不变）；连续 3 次失败说明是
+# 持续限流而不是抖动，熔断整轮走 skipped_degraded 快路径。
+TRANSIENT_STREAK_LIMIT = 3
+
+
+def score_candidate(candidate: dict, run_state: dict) -> dict:
+    """`run_state` 在整个运行期间跨候选词共享：
+    {"firecrawl_degraded": bool, "openpagerank_key": str | None,
+     "transient_streak": int, "degrade_reason": str | None}
+    """
+    signals: dict = {}
+
+    if run_state["firecrawl_degraded"]:
+        signals["firecrawl"] = {"status": "skipped_degraded"}
+        candidate["difficulty_label"] = "Estimated"
+        candidate["signals"] = signals
+        return candidate
+
+    try:
+        result = firecrawl_search(candidate["text"], limit=5)
+        run_state["transient_streak"] = 0
+        if usage_ledger.record_call(LEDGER_PATH, "firecrawl"):
+            run_state.setdefault("quota_warnings", set()).add("firecrawl")
+        domains = extract_competitor_domains(result)
+        signals["firecrawl"] = {
+            "status": "ok",
+            "source": "firecrawl.dev SERP search",
+            "competitor_domain_count": len(domains),
+            "competitor_domains": domains,
+        }
+        # HTTP 200 但结果集为空是真实观测到的软限流现象——"我们问了但没问到
+        # 结果"跟"我们根本问不了"是两回事（status 仍是 ok），但对人工审核来说
+        # 跟"没查到"一样不可信，不能标 Measured（spec Requirement 2）。
+        difficulty_label = "Measured" if domains else "Estimated"
+
+        if domains and run_state["openpagerank_key"]:
+            opr = openpagerank.query(domains, run_state["openpagerank_key"])
+            if usage_ledger.record_call(LEDGER_PATH, "openpagerank"):
+                run_state.setdefault("quota_warnings", set()).add("openpagerank")
+            signals["openpagerank"] = {
+                "status": "ok" if not opr.get("error") else opr["error"],
+                "source": "Open PageRank",
+                "results": opr.get("results", []),
+            }
+    except QuotaExceededError:
+        run_state["firecrawl_degraded"] = True
+        run_state["degrade_reason"] = "quota_exceeded"
+        signals["firecrawl"] = {"status": "quota_exceeded"}
+        difficulty_label = "Estimated"
+    except TransientError:
+        run_state["transient_streak"] = run_state.get("transient_streak", 0) + 1
+        if run_state["transient_streak"] >= TRANSIENT_STREAK_LIMIT:
+            # 持续限流而非抖动：熔断整轮，避免逐词付 ~125s 的退避代价
+            run_state["firecrawl_degraded"] = True
+            run_state["degrade_reason"] = "transient_streak"
+        signals["firecrawl"] = {"status": "transient_failure_after_retry"}
+        difficulty_label = "Estimated"
+
+    candidate["signals"] = signals
+    candidate["difficulty_label"] = difficulty_label
+    return candidate
+
+
+def score_category_context(category_label_text: str, run_state: dict) -> dict:
+    """品类级（不是逐候选词）Wikipedia 关注度信号，写入 competitor-signals.md
+    作为背景上下文。"""
+    article = category_label_text.strip().capitalize().replace(" ", "_")
+    start, end = pageviews.default_range("monthly", months=12)
+    result = pageviews.series(article, start=start, end=end)
+    if usage_ledger.record_call(LEDGER_PATH, "pageviews"):
+        run_state.setdefault("quota_warnings", set()).add("pageviews")
+    if result.get("error"):
+        return {
+            "status": "not_found",
+            "article_tried": article,
+            "source": "Wikimedia Pageviews",
+            "note": "no matching Wikipedia article for the category label guess",
+        }
+    return {
+        "status": "ok",
+        "source": "Wikimedia Pageviews",
+        "article": article,
+        "total_views": result["total"],
+        "note": (
+            "Measured via Wikimedia Pageviews API, but the article title was "
+            "guessed from the category label (no name-resolution helper "
+            "vendored) — treat as directional, not exact."
+        ),
+    }

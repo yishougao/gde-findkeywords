@@ -1,0 +1,100 @@
+---
+name: keyword-research
+version: 0.1.0
+description: "关键词研究与选题排期：对一个品类或站点跑 seed → Google Autocomplete 扩展 → 意图分类 → 信号打分 → 聚类 → 报告流水线，产出候选词、主题聚类、竞品信号与内容缺口（covered/gap）报告，回答『下一篇该写什么、写成哪种类型』。当用户要找长尾关键词、做选题/内容缺口分析、评估关键词竞争难度、或为博客/落地页规划承接词时使用。不用于写文章正文（写作用写作类技能）、不出图（用配图类技能）。"
+metadata:
+  requires:
+    bins: ["keyword-research"]
+  cliHelp: "keyword-research --help"
+---
+
+# keyword-research — 关键词研究流水线
+
+**本技能只是 CLI 的使用说明书**：所有确定性工作（限速、额度降级、打分、报告）
+都在 `keyword-research` 命令里，本文件只写判断规则。CLI 不依赖本技能存在——
+服务器/cron 可以直接跑命令，一个 agent 都不出现。
+
+## 运行前先确认（禁止拼参数瞎猜）
+
+1. 先跑 `keyword-research --help` 以真实输出为准，不要凭记忆拼 flag。
+2. 选种子源：
+   - `--seed-source site-pages --site-root <站点仓库根>`：站点类项目（工具页
+     文案、FAQ、llms.txt、文章 frontmatter 做种子）。**gap 分析自动激活**。
+   - `--seed-source product-specs --shop <店铺> --category <品类>`：有抓取数据
+     的项目（gde-factory 的 product-data-scraper 输出）。gap 需另给 `--site-root`。
+3. `--category` 是输出子目录名，与数据源无关，起个能认出来的名字。
+
+常用形态：
+
+```bash
+# 站点选题排期（最常用）
+keyword-research --category shedbg --seed-source site-pages \
+  --site-root ~/Products/bg-remover --json
+
+# 抓取数据品类
+keyword-research --category wooden-watch-box --shop zhihewood --json
+```
+
+## Headless 契约（服务器/cron 场景）
+
+- 进度与警告走 **stderr**；`--json` 时 stdout 只有一份 JSON 摘要，可直接管道给
+  `jq`。二者互不污染。
+- 退出码：`0` 成功；`1` 种子数据缺失/站点根目录无效；`2` 参数错误。
+- 完全无交互，没有任何 prompt。
+- `--sleep` 控制网络调用限速（默认 1.5s）。批量/CI 可压低，但过低会撞上游限流。
+- `.env` 读**运行目录**（不是安装目录）；所有 key 可选，见 `.env.example`。
+  `SCRAPER_OUTPUT_ROOT` 覆盖抓取数据根目录。
+- **诊断口诀**：若 `[seed] ... candidates after autocomplete expansion` 的数字与
+  base 相同，说明 Autocomplete 扩展静默失败（`expand_with_suggestions` 吞异常）。
+  多半是网络——先 `curl -m 8 "https://suggestqueries.google.com/complete/search?
+  client=firefox&q=test"` 试直连；不通就在运行目录 `.env` 里设
+  `KEYWORD_RESEARCH_TRUSTED_PROXY=<代理地址>` 重跑。**不认 ambient 的
+  `HTTPS_PROXY`**（上游安全设计），必须显式写。
+
+## 产出怎么读
+
+输出在 `<output-dir>/<category>/`（默认 CWD 下 `output/`）：
+
+| 文件 | 内容 | 谁看 |
+|---|---|---|
+| `candidates.json` | 全部候选词 + 信号 + 标注（机器可读全量） | 下游脚本 |
+| `clusters.md` | 主题聚类，按簇大小排序 | 人工浏览 |
+| `competitor-signals.md` | 品类关注度 + 逐词竞品域名 | 人工判断竞争 |
+| `gap.md`（gap 激活时） | **选题排期**：gap 词按建议集合分组 | 直接定下一篇 |
+
+### 数据等级：只信 Measured
+
+- `Measured`：Firecrawl SERP 实测到了竞品域名，可直接采信。
+- `Estimated`：数据源不可用/降级/空结果时的推断。**不得当实测引用**；选题前
+  用 WebSearch/WebFetch 人工复核（这是报告消费方的后续动作，不是 CLI 的职责）。
+
+### 降级的两种形态（报告会注明）
+
+- `quota_exceeded`：Firecrawl keyless 额度耗尽，整轮降级。
+- `transient_streak`：**连续 3 次瞬时失败（持续限流）自动熔断**，剩余候选词走
+  `skipped_degraded` 快路径——这是防止 429 限流下逐词退避把整轮拖成数小时。
+  单次抖动仍只影响当前词，不会误熔断。
+
+两种情况下报告都能正常产出，只是难度字段全是 Estimated。
+
+## gap 报告怎么用（选题决策）
+
+- `gap → guides`：操作形态词（how to / step），写成步骤教程。
+- `gap → research`：解释/原因形态词（why / what is），写成干货长文。
+- `gap → reviews`：对比形态词（vs / best / alternative），写成评测对比。
+- `covered` 列表：已有文章承接。**选题前扫一眼**——匹配是词集重叠的规则式
+  （去停用词、覆盖率 0.6、至少 2 个内容词），Estimated 级判断，可能有误判。
+- 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，
+  按目标项目实际的目录结构映射，不要硬套。
+
+## 与其他技能的接力
+
+选题定下后：`gde-drawblog` 出配图方案 → 写作 → `humanizer` 去 AI 味。
+本技能只负责「写什么」，不负责「怎么写、怎么配图」。
+
+## 边界（不做什么）
+
+- 不写文章正文、不生成配图。
+- 不改任何项目的内容文件——产出只写输出目录（spec 硬约束）。
+- 不要求付费 key：所有数据源免费/keyless，付费项仅作可选增强。
+- 不把 Estimated 呈现为 Measured。
