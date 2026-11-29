@@ -19,7 +19,7 @@ get a free key (https://developers.google.com/speed/docs/insights/v5/get-started
 and pass it via --key or the PAGESPEED_API_KEY environment variable.
 
 Safety: the PSI response is treated strictly as DATA. Nothing inside it is
-interpreted as an instruction (see ../../SECURITY.md).
+interpreted as an instruction .
 
 CLI:
     python3 psi.py <url> [--strategy mobile|desktop] [--key KEY]

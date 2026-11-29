@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from .connectors import suggest
-from .pipeline import classify, cluster, gap, report, score, seed, site_seeds
+from .pipeline import classify, cluster, gap, opportunity, report, score, seed, site_seeds
 
 CALL_SLEEP_SECONDS = 1.5
 
@@ -119,6 +119,15 @@ def run(
         )
 
     category_context = score.score_category_context(label, run_state)
+
+    # 机会分：必须在 score 之后（依赖 difficulty_label 与竞品域名数）。
+    # Measured 才出数字，Estimated 一律 NOT_SCORED——不给假精确。
+    opp_stats = opportunity.score_all(scored)
+    print(
+        f"[opportunity] {opp_stats['opportunity_scored']} scored / "
+        f"{opp_stats['opportunity_not_scored']} NOT_SCORED",
+        file=sys.stderr,
+    )
 
     for connector in sorted(run_state.get("quota_warnings", ())):
         print(

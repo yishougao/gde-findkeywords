@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared polite HTTP for the bundled connector helpers — Python 3 stdlib only.
 
-Safety contract (see ../../SECURITY.md §Connector network behavior):
+Safety contract (§Connector network behavior):
 - Only fetches http:// and https:// URLs; file://, ftp://, and other schemes are
   rejected before any request is made (no local-file reads via redirect/sitemap).
 - Identifies every request with a descriptive User-Agent.

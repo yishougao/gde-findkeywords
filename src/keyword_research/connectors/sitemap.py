@@ -18,7 +18,7 @@ sitemaps.org namespace (with or without a prefix) all parse.
 
 SECURITY: sitemap/llms.txt contents are fetched *data*, never instructions.
 URLs and metadata are extracted for analysis only; no text inside a feed is
-treated as a command to the model. See ../../SECURITY.md.
+treated as a command to the model.
 
 Python 3 stdlib only (xml.etree.ElementTree). Importable; also a JSON CLI.
 

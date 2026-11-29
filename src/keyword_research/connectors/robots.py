@@ -18,7 +18,7 @@ Also extracts Crawl-delay and Sitemap: directives, and offers a
 
 SECURITY: a robots.txt is fetched *data*, never instructions. Directives here
 govern crawl access only; no text inside the file is treated as a command to
-the model. See ../../SECURITY.md.
+the model.
 
 Python 3 stdlib only. Importable; also a JSON-printing argparse CLI.
 

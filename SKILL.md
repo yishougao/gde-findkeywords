@@ -28,12 +28,15 @@ metadata:
 
 ```bash
 # 站点选题排期（最常用）
-keyword-research --category shedbg --seed-source site-pages \
-  --site-root ~/Products/bg-remover --json
+keyword-research --category <输出名> --seed-source site-pages \
+  --site-root <站点仓库根> --json
 
 # 抓取数据品类
-keyword-research --category wooden-watch-box --shop zhihewood --json
+keyword-research --category <品类名> --shop <店铺名> --json
 ```
+
+`--site-root` 指向目标站点仓库（含 `src/content/`、`src/pages/` 的那个根）；
+`--category` 只是输出子目录名，起个能认出来的即可。
 
 ## Headless 契约（服务器/cron 场景）
 
@@ -58,15 +61,27 @@ keyword-research --category wooden-watch-box --shop zhihewood --json
 | 文件 | 内容 | 谁看 |
 |---|---|---|
 | `candidates.json` | 全部候选词 + 信号 + 标注（机器可读全量） | 下游脚本 |
-| `clusters.md` | 主题聚类，按簇大小排序 | 人工浏览 |
+| `clusters.md` | 主题聚类，按簇大小排序，行内带机会分 | 人工浏览 |
 | `competitor-signals.md` | 品类关注度 + 逐词竞品域名 | 人工判断竞争 |
-| `gap.md`（gap 激活时） | **选题排期**：gap 词按建议集合分组 | 直接定下一篇 |
+| `gap.md`（gap 激活时） | **选题排期**：头部按语义主题归组，其后按建议集合平铺 | 直接定下一篇 |
 
 ### 数据等级：只信 Measured
 
 - `Measured`：Firecrawl SERP 实测到了竞品域名，可直接采信。
 - `Estimated`：数据源不可用/降级/空结果时的推断。**不得当实测引用**；选题前
   用 WebSearch/WebFetch 人工复核（这是报告消费方的后续动作，不是 CLI 的职责）。
+- `Calculated`：由 Measured 输入按固定公式算出（如机会分），输入可信则结果可信。
+
+### 机会分（opportunity）：只在有实测竞争数据时才出数字
+
+公式 `intent_value / (1 + competitor_domain_count)`，意图价值 BOFU 3 / MOFU 2 /
+无标签 1。**关键输入是 Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给
+看似可比的假数字。
+
+- 分数**只在同一次运行内可比**：不同轮次 SERP 竞争格局不同，跨运行排名无意义。
+- `NOT_SCORED` 占比高 = 本轮 Firecrawl 降级严重，先解决数据源再谈优先级。
+- 拿不到 Measured 的词不等于不能写，只是「竞争维度未知」——选题时按主题大小
+  与意图价值人工判断，别把 NOT_SCORED 当成低分。
 
 ### 降级的两种形态（报告会注明）
 
@@ -79,6 +94,9 @@ keyword-research --category wooden-watch-box --shop zhihewood --json
 
 ## gap 报告怎么用（选题决策）
 
+- **「选题主题」段是主体**：gap 词按语义聚合（词面相似度 + IDF 加权 + 贪心
+  质心分配），一个主题 ≈ 一篇可写的稿子。组内按机会分降序，头部即该主题下
+  最该先写的词。
 - `gap → guides`：操作形态词（how to / step），写成步骤教程。
 - `gap → research`：解释/原因形态词（why / what is），写成干货长文。
 - `gap → reviews`：对比形态词（vs / best / alternative），写成评测对比。
@@ -86,6 +104,12 @@ keyword-research --category wooden-watch-box --shop zhihewood --json
   （去停用词、覆盖率 0.6、至少 2 个内容词），Estimated 级判断，可能有误判。
 - 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，
   按目标项目实际的目录结构映射，不要硬套。
+- 主题标签是**词频 × IDF** 挑出来的代表词，不是语义摘要——读不懂就点开看
+  组内成员词，别凭标签猜主题。
+- **组内可能混入只共享一个泛词的词**（实测出现过 `why are my photos not
+  live anymore` 混进 resume 照片组）：贪心质心按处理顺序建簇，噪声词先到
+  就会建立噪声质心。这是规则式聚类的 Estimated 级局限——选题时按组内**多数**
+  成员判断主题，个别离群词自行剔除，不要因为一个离群词否定整组。
 
 ## 与其他技能的接力
 

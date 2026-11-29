@@ -25,12 +25,23 @@ def render_clusters_md(category: str, clusters: list[dict]) -> str:
             review_note = ""
             if cand.get("difficulty_label") in ("Estimated", "N/A"):
                 review_note = " — _建议人工用 WebSearch/WebFetch 复核_"
+            opp = _opportunity_fragment(cand)
             lines.append(
                 f"- **{cand['text']}** — {tags}{geo} — difficulty: "
-                f"{cand.get('difficulty_label', 'N/A')}{review_note}"
+                f"{cand.get('difficulty_label', 'N/A')}{opp}{review_note}"
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def _opportunity_fragment(cand: dict) -> str:
+    """机会分片段：Measured 输入才出数字，否则 NOT_SCORED（不伪装可比性）。"""
+    opp = cand.get("opportunity")
+    if opp is None:
+        return ""
+    if opp == "NOT_SCORED":
+        return " — opportunity: NOT_SCORED"
+    return f" — opportunity: {opp}"
 
 
 def render_competitor_signals_md(category: str, candidates: list[dict], category_context: dict) -> str:

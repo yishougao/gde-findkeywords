@@ -11,9 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..connectors import openpagerank, pageviews
+from ..connectors import openpagerank, pageviews, wiki_search
 from ..connectors._errors import QuotaExceededError, TransientError, firecrawl_search
 from . import usage_ledger
+from .textnorm import tokenize
 
 # 额度台账写运行目录（CWD）而不是源码目录：装成命令后源码在 site-packages 里，
 # 不可写也不该写。测试 monkeypatch 本属性指向 tmp_path。
@@ -122,10 +123,41 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
     return candidate
 
 
+def _title_relevant(label: str, title: str | None) -> bool:
+    """解析出的标题必须覆盖标签的多数内容词，才算真解析成功。
+
+    MediaWiki search 是模糊相关排序，不是精确匹配——实测 "Wooden watch box"
+    的首条是 "Red box"（只共享 box），"background removal" 的首条是
+    "Photopea"（零共享）。这类结果的浏览量与我们的品类毫无关系，采纳它等于
+    用无关数据冒充品类关注度。阈值 0.5：共享词过半才认，宁可回退 label 猜测
+    （猜测至少在字面上就是这个标签）。"""
+    if not title:
+        return False
+    label_tokens = tokenize(label)
+    if not label_tokens:
+        return False
+    title_tokens = tokenize(title)
+    overlap = len(label_tokens & title_tokens) / len(label_tokens)
+    return overlap >= 0.5
+
+
 def score_category_context(category_label_text: str, run_state: dict) -> dict:
     """品类级（不是逐候选词）Wikipedia 关注度信号，写入 competitor-signals.md
-    作为背景上下文。"""
-    article = category_label_text.strip().capitalize().replace(" ", "_")
+    作为背景上下文。
+
+    标题解析：先用 wiki_search 把品类标签解析成真实条目标题，但**必须过相关性
+    闸门**——MediaWiki search 返回的是模糊相关结果而非精确匹配（实测
+    "Wooden watch box" 的首条是 "Red box"、"background removal" 是 "Photopea"），
+    盲取首条会拿一个无关条目的浏览量当品类关注度，还标成 mediawiki_search，
+    比 label 猜测更误导。闸门不过就回退原 capitalize 猜测并如实标注。"""
+    label = category_label_text.strip()
+    guessed = label.capitalize().replace(" ", "_")
+    resolved = wiki_search.resolve_title(label)
+    article = resolved if _title_relevant(label, resolved) else None
+    article = article or guessed
+    # 只有过了闸门才认 mediawiki_search；回退猜测时如实标注，不冒充已解析
+    title_source = "mediawiki_search" if article != guessed else "label_guess"
+
     start, end = pageviews.default_range("monthly", months=12)
     result = pageviews.series(article, start=start, end=end)
     if usage_ledger.record_call(LEDGER_PATH, "pageviews"):
@@ -134,17 +166,27 @@ def score_category_context(category_label_text: str, run_state: dict) -> dict:
         return {
             "status": "not_found",
             "article_tried": article,
+            "title_source": title_source,
             "source": "Wikimedia Pageviews",
-            "note": "no matching Wikipedia article for the category label guess",
+            "note": "no matching Wikipedia article for this category label",
         }
+    if title_source == "label_guess":
+        note = (
+            "Measured via Wikimedia Pageviews API, but the article title was "
+            "guessed from the category label (name resolution returned nothing) "
+            "— treat as directional, not exact."
+        )
+    else:
+        note = (
+            "Measured via Wikimedia Pageviews API; title resolved from the "
+            "category label via MediaWiki search. Wikipedia attention is a "
+            "proxy for topic demand, not search volume."
+        )
     return {
         "status": "ok",
         "source": "Wikimedia Pageviews",
         "article": article,
+        "title_source": title_source,
         "total_views": result["total"],
-        "note": (
-            "Measured via Wikimedia Pageviews API, but the article title was "
-            "guessed from the category label (no name-resolution helper "
-            "vendored) — treat as directional, not exact."
-        ),
+        "note": note,
     }

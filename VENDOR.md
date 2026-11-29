@@ -44,11 +44,29 @@
   是给该逃生口接线。
 - **连带**：`import os` 提到模块顶部（原文件未 import os）。
 
-### `pipeline/score.py` — 429 熔断（自研文件，非 vendor，记此备查）
+### `pipeline/score.py` — 429 熔断 + 标题解析（自研文件，非 vendor，记此备查）
 
-连续 `TRANSIENT_STREAK_LIMIT=3` 次瞬时失败即熔断整轮。动机：Firecrawl 429
-限流时带 `Retry-After: 30`，单候选词实测 62s（`_http` 退避）+ `_errors` 重试
-≈125s，85 词整轮要 ~3 小时。见该常量处注释。
+- **429 熔断**：连续 `TRANSIENT_STREAK_LIMIT=3` 次瞬时失败即熔断整轮。动机：
+  Firecrawl 429 限流时带 `Retry-After: 30`，单候选词实测 62s（`_http` 退避）
+  + `_errors` 重试 ≈125s，85 词整轮要 ~3 小时。见该常量处注释。
+- **标题解析**：`score_category_context` 原来拿品类标签直接 capitalize 猜
+  Wikipedia 条目名（猜不中就 not_found）。现改为先经 `wiki_search` 解析、
+  再过 `_title_relevant` 相关性闸门（覆盖标签过半内容词才采纳），不过则回退
+  原猜测并如实标 `title_source`。闸门存在的原因：MediaWiki search 是模糊相关
+  排序而非精确匹配，实测 "Wooden watch box" 首条是 "Red box"、"background
+  removal" 首条是 "Photopea"——盲取首条等于拿无关条目冒充品类关注度。
+
+## 本次新增的自研文件（非 vendor，无上游对应物）
+
+| 文件 | 职责 |
+|---|---|
+| `connectors/wiki_search.py` | MediaWiki list=search 标题解析（keyless）。**思想**取自上游 `kg.py` 的「名字→条目标题」能力，但只取这一件事自研实现——上游 kg.py 是 Wikidata/SPARQL/reconcile 全家桶（433 行），本工具用不上，整搬会引入用不到的表面积 |
+| `pipeline/opportunity.py` | 机会分。**思想**取自内容营销方法论的 `Opportunity = (Volume × Intent Value) / Difficulty` 与 NOT_SCORED 规则；**公式按本工具信号集重实现**（无 Volume，改用意图价值 ÷ 实测竞品域数），见该模块 docstring |
+| `pipeline/topics.py` | 语义主题聚合。**思想**取自 ZensInk `keyword_cluster` 的 IDF 加权 + 贪心质心（防单链 chaining）；分词复用本包 `textnorm`，阈值与标签算法自定 |
+| `pipeline/textnorm.py` | 分词 + 停用词的唯一出处（gap 与 topics 共用，防两阶段口径不一致） |
+
+以上四项均为「参考思想、自研实现」：不含上游代码，故不进上表 vendor 清单；
+思想来源在此留档以便追溯，运行时不依赖任何外部项目。
 
 ## 不做自动化上游同步
 没有 CI job 拉取上游更新。副业模式下人工按需检查是否需要拉取上游修复即可（见 open 阶段 design.md Decisions #3）。

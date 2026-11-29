@@ -12,18 +12,11 @@ Estimated 级别的模糊匹配交给人工复核，不在本阶段装准确。
 """
 from __future__ import annotations
 
-import re
+from . import topics
 
-# 英文停用词 + 站点高频功能词：不参与匹配，否则 "how to get a ... on ..." 这类
-# 结构词会把不同主题的候选词与文章错误地拉近。
-STOPWORDS = {
-    "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with",
-    "your", "my", "our", "is", "it", "this", "that", "do", "does", "can",
-    "i", "you", "we", "at", "by", "from", "as", "be", "are", "was", "not",
-    "no", "any", "how", "what", "why", "when", "which", "who", "its", "into",
-    "than", "then", "there", "here", "their", "them", "they", "he", "she",
-    "have", "has", "had", "will", "would", "should", "could", "about",
-}
+# tokenize 从 textnorm 引入并保留在本模块命名空间：gap 的测试与调用方按
+# `gap.tokenize` 使用，分词口径的唯一出处在 textnorm（见其 docstring）。
+from .textnorm import tokenize
 
 # covered 判定：候选词内容词（去停用词）被单篇文章覆盖率的阈值。0.6 是
 # 「标题几乎同义、只差几个修饰词」与「同主题但问的是另一件事」的分界，
@@ -31,12 +24,6 @@ STOPWORDS = {
 COVERAGE_THRESHOLD = 0.6
 # 至少命中 2 个内容词：单词匹配（如 "compression"）太弱，不算覆盖。
 MIN_MATCHED_TOKENS = 2
-
-
-def tokenize(text: str) -> set[str]:
-    """小写 + 去标点 + 去停用词 + 去单字母碎片。"""
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return {w for w in words if w not in STOPWORDS and len(w) > 1}
 
 
 def coverage(cand_tokens: set[str], article_tokens: set[str]) -> float:
@@ -103,18 +90,31 @@ def analyze(candidates: list[dict], articles: list[dict]) -> dict:
             cand["content_status"] = "gap"
             cand["suggested_collection"] = suggest_collection(cand)
             gap_count += 1
+
+    # 语义主题：只对 gap 词聚合（covered 已有归宿，不需要选题分组）。给每个
+    # gap 词标 topic，报告按主题出选题清单——144 个平铺词读不下去。
+    gap_words = [c for c in candidates if c.get("content_status") == "gap"]
+    topic_groups = topics.group_topics([c["text"] for c in gap_words])
+    member_topic = {}
+    for group in topic_groups:
+        for member in group["members"]:
+            member_topic[member] = group["label"]
+    for cand in gap_words:
+        cand["topic"] = member_topic.get(cand["text"], cand["text"])
+
     return {"articles": len(articles), "covered": covered, "gap": gap_count,
-            "active": True}
+            "active": True, "topics": topic_groups}
 
 
 def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
-    """gap.md：gap 词按建议集合分组（选题排期主体），covered 列表殿后。"""
+    """gap.md：头部按语义主题出选题清单，其后按建议集合平铺，covered 殿后。"""
     lines = [
         f"# {category} — Content Gap",
         "",
         f"- 现有文章：{stats['articles']} 篇",
         f"- covered（已有文章承接）：{stats['covered']}",
         f"- gap（没人写，选题候选）：{stats['gap']}",
+        f"- 语义主题：{len(stats.get('topics', []))} 个",
         "",
         "> 匹配为词集重叠规则式（去停用词，覆盖率阈值 0.6），Estimated 级判断，"
         "选题前建议人工过一眼 covered 列表确认没有误判。",
@@ -122,6 +122,25 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
     ]
 
     gaps = [c for c in candidates if c.get("content_status") == "gap"]
+
+    # 选题主体：按语义主题归组（一个主题 ≈ 一篇可写的稿子），组内按机会分降序
+    topics_list = stats.get("topics") or []
+    if topics_list:
+        lines.append("## 选题主题（按语义聚合，组内机会分降序）")
+        lines.append("")
+        for group in topics_list:
+            members = [c for c in gaps if c.get("topic") == group["label"]]
+            members.sort(key=_opportunity_sort_key)
+            top = members[0] if members else {}
+            collection = top.get("suggested_collection", "research")
+            lines.append(
+                f"### {group['label']}（{group['size']} 词 → 建议 {collection}）"
+            )
+            lines.append("")
+            for cand in members:
+                lines.append(f"- {_gap_line(cand)}")
+            lines.append("")
+
     for collection in ("guides", "research", "reviews"):
         group = [c for c in gaps if c.get("suggested_collection") == collection]
         if not group:
@@ -129,10 +148,7 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
         lines.append(f"## gap → {collection}（{len(group)}）")
         lines.append("")
         for cand in group:
-            tags = "/".join(cand.get("intent_tags", [])) or "untagged"
-            geo = " · GEO" if cand.get("geo_friendly") else ""
-            diff = cand.get("difficulty_label", "N/A")
-            lines.append(f"- **{cand['text']}** — {tags}{geo} — difficulty: {diff}")
+            lines.append(f"- {_gap_line(cand)}")
         lines.append("")
 
     covered = [c for c in candidates if c.get("content_status") == "covered"]
@@ -143,3 +159,25 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
             lines.append(f"- {cand['text']} → `{cand['covered_by']}`")
         lines.append("")
     return "\n".join(lines)
+
+
+def _gap_line(cand: dict) -> str:
+    tags = "/".join(cand.get("intent_tags", [])) or "untagged"
+    geo = " · GEO" if cand.get("geo_friendly") else ""
+    diff = cand.get("difficulty_label", "N/A")
+    opp = cand.get("opportunity")
+    if opp is None:
+        opp_text = ""
+    elif opp == "NOT_SCORED":
+        opp_text = " — opp: NOT_SCORED"
+    else:
+        opp_text = f" — opp: {opp}"
+    return f"**{cand['text']}** — {tags}{geo} — difficulty: {diff}{opp_text}"
+
+
+def _opportunity_sort_key(cand: dict):
+    """组内排序：NOT_SCORED（无数值）恒后，其余按机会分降序。"""
+    opp = cand.get("opportunity")
+    if opp is None or opp == "NOT_SCORED":
+        return (0, 0.0)
+    return (1, opp)
