@@ -43,6 +43,10 @@ uv tool install --force --no-cache .
 - `src/keyword_research/connectors/` — 大部分 vendor 自
   [aaron-he-zhu/aaron-marketing-skills](https://github.com/aaron-he-zhu/aaron-marketing-skills)
   （Apache-2.0），溯源见 `VENDOR.md`；`_errors.py` 为自研。
-- `src/keyword_research/pipeline/` — 五阶段流水线，自研。
+- `src/keyword_research/pipeline/` — 六阶段流水线（seed → suggest 扩展 →
+  classify → score → cluster → report，外加可选 gap 分析），自研。
 - `src/keyword_research/cli.py` — 命令行入口（console script `keyword-research`）。
 - `SKILL.md` — agent 使用说明（薄封装，依赖本 CLI；软链进 `~/.trae-cn/skills/keyword-research`）。
+- `RESEARCH-2026-11-29.md` — 开源/收费关键词工具补搜调研（含与 ZensInk、
+  open-seo、vendor 上游的逐项对比与采纳清单）。付费侧调研沿用
+  `gde-factory/scripts/keyword-research/RESEARCH-2026-09-20.md`。
