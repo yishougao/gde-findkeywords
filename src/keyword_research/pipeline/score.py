@@ -64,11 +64,22 @@ def extract_competitor_domains(firecrawl_result: dict | None, limit: int = 5) ->
 # 持续限流而不是抖动，熔断整轮走 skipped_degraded 快路径。
 TRANSIENT_STREAK_LIMIT = 3
 
+# 连续「HTTP 200 但 0 竞品域名」的熔断阈值（软限流）。与上面是两回事：
+# 硬限流（429）会抛 TransientError，接得住；软限流不报错、status 仍是 ok，
+# 只是响应里没有数据——实测一次全量跑 200 条全空，credits 照扣、数据零产出，
+# 且没有任何异常冒出来，不单独设熔断就会静默烧光额度。
+# 取 3 的依据：Firecrawl search 对正常查询总会返回 Google 结果，0 域名不是
+# 「这个词查不到」而是「被限流了」；连续 3 次足以区分偶发空与持续空。
+# 已知取舍：若上游改了响应结构导致解析失败（extract_competitor_domains 返回
+# []），会被误判为软限流而提前熔断——但那种情况下本来也拿不到数据，提前停
+# 止烧 credits 优于跑完全程一无所获。
+EMPTY_STREAK_LIMIT = 3
+
 
 def score_candidate(candidate: dict, run_state: dict) -> dict:
     """`run_state` 在整个运行期间跨候选词共享：
     {"firecrawl_degraded": bool, "openpagerank_key": str | None,
-     "transient_streak": int, "degrade_reason": str | None}
+     "transient_streak": int, "empty_streak": int, "degrade_reason": str | None}
     """
     signals: dict = {}
 
@@ -94,6 +105,15 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
         # 结果"跟"我们根本问不了"是两回事（status 仍是 ok），但对人工审核来说
         # 跟"没查到"一样不可信，不能标 Measured（spec Requirement 2）。
         difficulty_label = "Measured" if domains else "Estimated"
+
+        # 软限流熔断：拿到真数据就清零，连续空说明是持续限流而非个别词冷门
+        if domains:
+            run_state["empty_streak"] = 0
+        else:
+            run_state["empty_streak"] = run_state.get("empty_streak", 0) + 1
+            if run_state["empty_streak"] >= EMPTY_STREAK_LIMIT:
+                run_state["firecrawl_degraded"] = True
+                run_state["degrade_reason"] = "empty_streak"
 
         if domains and run_state["openpagerank_key"]:
             opr = openpagerank.query(domains, run_state["openpagerank_key"])

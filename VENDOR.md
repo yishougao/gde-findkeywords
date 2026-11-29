@@ -44,17 +44,31 @@
   是给该逃生口接线。
 - **连带**：`import os` 提到模块顶部（原文件未 import os）。
 
-### `pipeline/score.py` — 429 熔断 + 标题解析（自研文件，非 vendor，记此备查）
+### `pipeline/score.py` — 三种熔断 + 标题解析（自研文件，非 vendor，记此备查）
 
-- **429 熔断**：连续 `TRANSIENT_STREAK_LIMIT=3` 次瞬时失败即熔断整轮。动机：
-  Firecrawl 429 限流时带 `Retry-After: 30`，单候选词实测 62s（`_http` 退避）
-  + `_errors` 重试 ≈125s，85 词整轮要 ~3 小时。见该常量处注释。
+- **429 硬限流熔断**（`TRANSIENT_STREAK_LIMIT=3`）：连续瞬时失败即熔断整轮。
+  动机：Firecrawl 429 限流时带 `Retry-After: 30`，单候选词实测 62s（`_http`
+  退避）+ `_errors` 重试 ≈125s，85 词整轮要 ~3 小时。
+- **软限流熔断**（`EMPTY_STREAK_LIMIT=3`）：连续「HTTP 200 但 0 竞品域名」
+  同样熔断。动机：这种形态不报错、status 仍是 ok、credits 照扣，实测一次全量
+  跑 200 条全空——不单独设熔断就会静默烧光额度。与硬限流判据完全分开：
+  前者接异常，后者数空结果；拿到真数据即清零，偶发空不触发。
+  已知取舍（见常量处注释）：上游若改响应结构导致解析失败，会被误判为软限流
+  而提前熔断——但那时本来也拿不到数据，提前止损优于跑完全程一无所获。
+- **额度熔断**（`quota_exceeded`，401/402）：原版已有，第一次就整轮降级。
 - **标题解析**：`score_category_context` 原来拿品类标签直接 capitalize 猜
   Wikipedia 条目名（猜不中就 not_found）。现改为先经 `wiki_search` 解析、
   再过 `_title_relevant` 相关性闸门（覆盖标签过半内容词才采纳），不过则回退
   原猜测并如实标 `title_source`。闸门存在的原因：MediaWiki search 是模糊相关
   排序而非精确匹配，实测 "Wooden watch box" 首条是 "Red box"、"background
   removal" 首条是 "Photopea"——盲取首条等于拿无关条目冒充品类关注度。
+
+### `pipeline/report.py` — 软限流说明分支（自研，记此备查）
+
+`_soft_rate_limited()`：原有两条整轮降级说明都以 `"ok" not in statuses` 为
+前提，接不住软限流（status 全是 ok）。补的第三分支要求「有 skipped + 所有
+尝试过的 ok 都是 0 域名」——只在整轮零产出时才注明，正常空结果与混合情形
+保持沉默，避免把「这批词真没竞品」误报成限流。
 
 ## 本次新增的自研文件（非 vendor，无上游对应物）
 

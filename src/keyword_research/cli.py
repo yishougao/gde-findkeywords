@@ -98,6 +98,7 @@ def run(
         "firecrawl_degraded": False,
         "openpagerank_key": os.environ.get("OPENPAGERANK_API_KEY") or None,
         "transient_streak": 0,
+        "empty_streak": 0,
         "degrade_reason": None,
     }
     scored = []
@@ -110,6 +111,11 @@ def run(
             reason = (
                 f"{score.TRANSIENT_STREAK_LIMIT} consecutive transient failures "
                 "(persistent rate limiting) — circuit broken"
+            )
+        elif run_state["degrade_reason"] == "empty_streak":
+            reason = (
+                f"{score.EMPTY_STREAK_LIMIT} consecutive 200-with-no-results "
+                "(soft rate limiting, credits still consumed) — circuit broken"
             )
         else:
             reason = "firecrawl quota exhausted mid-run"

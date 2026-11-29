@@ -69,12 +69,43 @@ def render_competitor_signals_md(category: str, candidates: list[dict], category
             "(transient errors after retry) — no competitor domains were "
             "collected._"
         )
+    elif _soft_rate_limited(candidates):
+        # 软限流：status 全是 ok（上面两个分支都以 "ok" not in 为前提，接不住
+        # 这种情况），但 ok 全是 0 域名 + 后半程 skipped_degraded——请求发出去
+        # 了、credits 扣了、数据零产出。不注明的话读者只看到空列表，不知道是
+        # 被限流还是这些词真没竞品。
+        lines.append(
+            "_Firecrawl returned HTTP 200 with empty result sets for every "
+            "attempted candidate (soft rate limiting — credits were consumed "
+            "but no data came back), then the run circuit-broke. No competitor "
+            "domains were collected; all candidates are labeled Estimated._"
+        )
 
     for cand in candidates:
         domains = cand.get("signals", {}).get("firecrawl", {}).get("competitor_domains", [])
         if domains:
             lines.append(f"- **{cand['text']}**: {', '.join(domains)}")
     return "\n".join(lines)
+
+
+def _soft_rate_limited(candidates: list[dict]) -> bool:
+    """软限流判定：尝试过的词全是「ok 但 0 域名」，且存在熔断后的 skipped。
+
+    三个条件缺一不可——只有 ok+0 域名而没有 skipped，可能是这批词真没竞品
+    （正常的空结果，不该报限流）；有 skipped 但 ok 里混着有域名的，说明拿到过
+    数据，也不是整轮限流。"""
+    attempted = [
+        c.get("signals", {}).get("firecrawl", {})
+        for c in candidates
+        if c.get("signals", {}).get("firecrawl", {}).get("status") == "ok"
+    ]
+    if not attempted:
+        return False
+    has_skipped = any(
+        c.get("signals", {}).get("firecrawl", {}).get("status") == "skipped_degraded"
+        for c in candidates
+    )
+    return has_skipped and all(s.get("competitor_domain_count") == 0 for s in attempted)
 
 
 def write_report(
