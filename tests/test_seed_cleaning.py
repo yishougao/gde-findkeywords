@@ -104,17 +104,33 @@ def test_related_suggestions_kept(monkeypatch):
 
 
 def test_seed_plus_template_suggestion_kept(monkeypatch):
-    # 变体查询的结果只与父种子比重叠："seed free download" 覆盖种子 "seed"
+    # 变体查询的结果只与父种子比重叠："seed word free download" 覆盖种子
     # 全部内容词，不能因为结果里多了修饰词就被拦
     monkeypatch.setattr(seed.time, "sleep", lambda s: None)
 
     def fn(q):
-        return {"suggestions": ["seed free download"] if q == "seed free" else []}
+        return {"suggestions": ["seed word free download"]
+                if q == "seed word free" else []}
 
     out = seed.expand_with_suggestions(
-        [_cand("seed")], suggest_fn=fn, intent_templates=["free"],
+        [_cand("seed word")], suggest_fn=fn, intent_templates=["free"],
     )
-    assert "seed free download" in [c["text"] for c in out]
+    assert "seed word free download" in [c["text"] for c in out]
+
+
+def test_single_content_word_seed_not_expanded(monkeypatch):
+    # 实测污染：步骤标题 "Download" 扩出 download firefox/anydesk/windows 11
+    # 并冲上机会分榜首——单 token 种子与任何同词结果重叠率恒为 1.0，
+    # 词面闸拦不住，只能在查询端挡住。
+    out, calls = _expand(
+        monkeypatch, [_cand("Download", occ=50), _cand("white background")],
+        {"white background": ["white background remover app"]},
+    )
+
+    assert calls == ["white background"]  # 单内容词种子不发查询
+    texts = [c["text"] for c in out]
+    assert "Download" in texts  # 仍保留为可追溯候选词
+    assert "white background remover app" in texts
 
 
 def test_clean_suggestion_direct():

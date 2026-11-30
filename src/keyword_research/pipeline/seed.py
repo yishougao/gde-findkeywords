@@ -63,6 +63,10 @@ VARIANT_SLEEP_RANGE = (0.3, 1.0)
 # …your device ran into）。长句仍作为候选词保留（可追溯站点文案），
 # 只是不产生变体——治本在查询端，不在结果端。
 MAX_SEED_QUERY_WORDS = 7
+# 单内容词种子不扩词：「Download」（步骤标题）这类词的联想全是别的软件名
+# （实测扩出 download firefox/anydesk/windows 11…，还冲上机会分榜首）。
+# 词面重叠闸拦不住——单 token 种子与任何同词结果重叠率恒为 1.0。
+MIN_EXPAND_CONTENT_TOKENS = 2
 # 扩词结果词数上限：超长结果基本是「种子 + 跑偏后缀」的拼接（实测 10 词起）。
 MAX_SUGGESTION_WORDS = 7
 # 负向词表：与业务无关的意图（本地线下、前端框架、餐饮等）。词面重叠闸
@@ -229,6 +233,8 @@ def expand_with_suggestions(
     for idx, parent in enumerate(candidates):
         if len(parent["text"].split()) > MAX_SEED_QUERY_WORDS:
             continue  # 长句种子：不扩词，仍保留为候选词（见常量注释）
+        if len(tokenize(parent["text"])) < MIN_EXPAND_CONTENT_TOKENS:
+            continue  # 单内容词种子：联想必然跑偏，见 MIN_EXPAND_CONTENT_TOKENS
         queries.append((parent["text"], parent))
         if idx >= variant_top_n:
             continue
