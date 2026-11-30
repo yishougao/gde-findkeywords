@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import string
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -41,6 +44,16 @@ CANONICAL_DIMENSIONS = {
 TOP_N = 3
 MODIFIERS = ["wholesale", "manufacturer", "supplier", "OEM", "custom", "bulk order"]
 MAX_CANDIDATES = 200
+
+# ── 可选扩词变体（Phase 1&2，默认关闭——不改变既有行为）──────────────
+# 意图修饰词模板：拼在种子词后作为 suggest 查询（联想结果会自动纠形，
+# 如 "watch box how to" → "how to make wooden watch box"）。
+INTENT_TEMPLATES = ["free", "online", "how to", "vs", "without watermark"]
+# 变体查询只作用于 top-N 高频候选：90 词 × 26 字母会把请求量放大数千，
+# 低频词不值这个成本。opt-in 功能（CLI --alphabet-soup / --intent-templates）。
+VARIANT_TOP_N = 20
+# 批量变体请求间的随机休眠（防风控）；仅变体查询触发，基础查询保持原速。
+VARIANT_SLEEP_RANGE = (0.3, 1.0)
 
 
 class SeedDataMissingError(Exception):
@@ -134,24 +147,53 @@ def generate_seed_candidates(
 
 
 def expand_with_suggestions(
-    candidates: list[dict], suggest_fn, max_candidates: int = MAX_CANDIDATES
+    candidates: list[dict],
+    suggest_fn,
+    max_candidates: int = MAX_CANDIDATES,
+    alphabet_soup: bool = False,
+    intent_templates: tuple[str, ...] | list[str] = (),
+    sleep_range: tuple[float, float] | None = None,
+    variant_top_n: int = VARIANT_TOP_N,
 ) -> list[dict]:
     """对每个种子词调用 suggest_fn(query) 做自动补全扩展，合并去重。
 
     suggest_fn 失败（抛异常）时该候选词的自动补全变体缺失，但不影响其余候选
     词，也不影响原始候选词池——不阻塞后续阶段（design doc §自动补全扩展）。
+
+    可选变体（默认全关 = 行为与旧版逐字一致）：
+    - alphabet_soup：对前 variant_top_n 个高频候选追加 '<text> a' ..
+      '<text> z' 作为额外 suggest 查询；
+    - intent_templates：对同一批候选追加 '<text> <template>' 查询
+      （联想结果会自动纠形）；
+    - sleep_range：变体查询批量发出时，每次 suggest_fn 调用后随机休眠
+      uniform(*sleep_range) 秒防风控（基础查询同样计数——统一节奏，
+      且 cli 的 suggest_fn 内部固定休眠仍然生效）。
+
     扩展后重新套用 max_candidates 上限（design doc Global Constraint：候选词
     笛卡尔积总量单次运行不超过 200 条），优先保留高频组合，同一策略见
     generate_seed_candidates。
     """
     expanded = list(candidates)
     seen = {c["text"].lower() for c in candidates}
-    for parent in list(candidates):
+
+    # 查询清单：(查询文本, 父候选)。默认只有基础查询（与旧版顺序一致）。
+    queries: list[tuple[str, dict]] = []
+    for idx, parent in enumerate(candidates):
+        queries.append((parent["text"], parent))
+        if idx >= variant_top_n:
+            continue
+        if alphabet_soup:
+            for ch in string.ascii_lowercase:
+                queries.append((f"{parent['text']} {ch}", parent))
+        for template in intent_templates:
+            queries.append((f"{parent['text']} {template}", parent))
+
+    for i, (query, parent) in enumerate(queries):
         try:
-            result = suggest_fn(parent["text"])
+            result = suggest_fn(query)
             suggestions = result.get("suggestions", []) if isinstance(result, dict) else []
         except Exception:
-            continue
+            suggestions = []
         for text in suggestions:
             key = text.lower()
             if key in seen:
@@ -166,5 +208,7 @@ def expand_with_suggestions(
                 "modifier": None,
                 "is_expansion": True,
             })
+        if sleep_range and i < len(queries) - 1:
+            time.sleep(random.uniform(*sleep_range))
     ordered = sorted(expanded, key=lambda c: -c["occurrence_count"])
     return ordered[:max_candidates]

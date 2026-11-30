@@ -15,6 +15,7 @@ Python bytecode.
 """
 from __future__ import annotations
 
+import base64
 import email.utils as eut
 import gzip
 import http.client
@@ -23,6 +24,7 @@ import ipaddress
 import json as _json
 import multiprocessing
 import os
+import random
 import socket
 import threading
 import time
@@ -404,6 +406,49 @@ def _read_response(resp, max_bytes, max_gzip_validation_bytes):
 
 TRUSTED_PROXY_ENV = "KEYWORD_RESEARCH_TRUSTED_PROXY"
 
+# ── 本地响应缓存（opt-in，见 _cache.py）─────────────────────────────────
+# _http.py 会被 _loader 以"无 package 上下文"的单文件 exec 方式加载，也会在
+# get_hard_deadline 的 spawn 子进程里重新 exec——两种场景都不能用
+# `from . import _cache`（相对导入会炸）。沿用 _loader 同款手法：按路径读源码
+# exec，懒加载（不传 cache_connector 就永远不会执行）。
+_CACHE_NS = None
+
+
+def _load_cache_module():
+    """返回 _cache 模块的命名空间 dict；加载失败返回 None（缓存静默失效）。"""
+    global _CACHE_NS
+    if _CACHE_NS is not None:
+        return _CACHE_NS
+    try:
+        path = Path(__file__).with_name("_cache.py")
+        namespace = {"__file__": str(path), "__name__": "kw_cache_module"}
+        exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True),
+             namespace)
+        _CACHE_NS = namespace
+    except (OSError, SyntaxError):
+        _CACHE_NS = None
+    return _CACHE_NS
+
+
+def _cache_stash(response):
+    """把响应 dict 转成可 JSON 序列化的载荷（body -> base64）。"""
+    return {
+        "status": response.get("status"),
+        "url": response.get("url"),
+        "headers": response.get("headers") or {},
+        "body_b64": base64.b64encode(response.get("body") or b"").decode("ascii"),
+        "error": response.get("error"),
+        "truncated": response.get("truncated", False),
+    }
+
+
+def _cache_hit(payload):
+    """_cache.get() 的载荷还原成 get() 的返回结构，打 from_cache 标记。"""
+    response = dict(payload)
+    response["body"] = base64.b64decode(response.pop("body_b64", "") or "")
+    response["from_cache"] = True
+    return response
+
 
 def _build_opener(allow_private, follow_redirects):
     """构造本次请求的 opener。
@@ -437,12 +482,17 @@ def _build_opener(allow_private, follow_redirects):
 def get(url, *, headers=None, timeout=DEFAULT_TIMEOUT, max_bytes=DEFAULT_MAX_BYTES,
         retries=3, accept=None, data=None, method=None, allow_private=False,
         max_retry_after=DEFAULT_MAX_RETRY_AFTER, follow_redirects=True,
-        max_gzip_validation_bytes=DEFAULT_MAX_GZIP_VALIDATION_BYTES):
+        max_gzip_validation_bytes=DEFAULT_MAX_GZIP_VALIDATION_BYTES,
+        cache_connector=None):
     """Polite GET (or POST when `data` is given; `method` overrides for PATCH/DELETE).
 
     Returns a dict: {status:int, url:str, headers:dict, body:bytes, error:str|None}.
     Never raises for HTTP/network errors — inspect `status` / `error` instead.
     `status` is 0 when the request never completed (DNS/timeout/connection).
+
+    ``cache_connector``：opt-in 本地 SQLite 缓存命名空间（None=不缓存，默认）。
+    传入后同 (connector, url) 在 TTL 内直接读本地；仅缓存无错误的 2xx 响应。
+    命中的响应带 ``from_cache: True``。缓存任何异常都静默降级为未命中。
     """
     policy_error = url_safety_error(url, allow_private=allow_private)
     if policy_error:
@@ -458,6 +508,15 @@ def get(url, *, headers=None, timeout=DEFAULT_TIMEOUT, max_bytes=DEFAULT_MAX_BYT
         return {"status": 0, "url": url, "headers": {}, "body": b"",
                 "error": "max_gzip_validation_bytes must be >= 1",
                 "truncated": False}
+    # 缓存读取：只对无 body 的 GET 生效（POST/PUT 每次语义不同，绝不缓存）。
+    cache = None
+    cacheable = bool(cache_connector) and data is None and not method
+    if cacheable:
+        cache = _load_cache_module()
+        if cache is not None:
+            payload = cache["get"](cache_connector, url)
+            if payload is not None:
+                return _cache_hit(payload)
     hdrs = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
     if accept:
         hdrs["Accept"] = accept
@@ -473,8 +532,9 @@ def get(url, *, headers=None, timeout=DEFAULT_TIMEOUT, max_bytes=DEFAULT_MAX_BYT
                  gzip_expanded_bytes) = _read_response(
                     resp, max_bytes, max_gzip_validation_bytes
                 )
-                return {
-                    "status": getattr(resp, "status", resp.getcode()),
+                status = getattr(resp, "status", resp.getcode())
+                result = {
+                    "status": status,
                     "url": resp.geturl(),
                     "headers": dict(resp.headers),
                     "body": body,
@@ -483,6 +543,12 @@ def get(url, *, headers=None, timeout=DEFAULT_TIMEOUT, max_bytes=DEFAULT_MAX_BYT
                     "transport_bytes": transport_bytes,
                     "gzip_expanded_bytes": gzip_expanded_bytes,
                 }
+                # 只缓存无错误的 2xx：错误响应/截断体缓存下来会污染后续轮次。
+                if (cache is not None and isinstance(status, int)
+                        and 200 <= status < 300 and not decode_error
+                        and not truncated):
+                    cache["set"](cache_connector, url, _cache_stash(result))
+                return result
         except BlockedURL as exc:
             return {"status": 0, "url": url, "headers": {}, "body": b"",
                     "error": str(getattr(exc, "reason", exc)), "truncated": False}
@@ -519,11 +585,14 @@ def get(url, *, headers=None, timeout=DEFAULT_TIMEOUT, max_bytes=DEFAULT_MAX_BYT
                     e.close()
                 except (AttributeError, KeyError, OSError, ValueError):
                     pass
-            if status in (429, 503) and attempt < retries - 1:
+            if (status == 429 or 500 <= status <= 599) and attempt < retries - 1:
                 # Honor the server's Retry-After (integer seconds OR HTTP-date) when
                 # present, never waiting less than it asked; fall back to exponential
                 # backoff otherwise.
-                backoff = (2 ** attempt) * 2
+                base = (2 ** attempt) * 2
+                # 带抖动的指数退避：random jitter 防止多个客户端同步重试踩踏。
+                # 抖动后仍不得超过 Retry-After 的下限与 max_retry_after 的上限。
+                backoff = base + random.uniform(0, base)
                 ra = _header_value(response_headers, "Retry-After")
                 if ra is not None:
                     ra = str(ra).strip()
