@@ -44,6 +44,16 @@ def _opportunity_fragment(cand: dict) -> str:
     return f" — opportunity: {opp}"
 
 
+def _serp_signal(cand: dict) -> dict:
+    """读候选词的 SERP 竞品信号槽位。
+
+    score 按运行时配置写入 signals["serper"]（有 SERPER_API_KEY）或
+    signals["firecrawl"]（keyless 回退）——渲染层不关心本次用的哪个源，
+    统一按这个回退序取。"""
+    signals = cand.get("signals") or {}
+    return signals.get("serper") or signals.get("firecrawl") or {}
+
+
 def render_competitor_signals_md(category: str, candidates: list[dict], category_context: dict) -> str:
     lines = [f"# {category} — Competitor & Attention Signals", ""]
     lines.append("## Category-level attention (Wikimedia Pageviews)")
@@ -52,20 +62,20 @@ def render_competitor_signals_md(category: str, candidates: list[dict], category
         lines.append(f"- total views (recent window, proxy): {category_context['total_views']}")
     lines.append(f"- note: {category_context.get('note', '')}")
     lines.append("")
-    lines.append("## Per-candidate competitor domains (Firecrawl SERP)")
+    lines.append("## Per-candidate competitor domains (SERP)")
 
     firecrawl_statuses = {
-        cand.get("signals", {}).get("firecrawl", {}).get("status") for cand in candidates
+        _serp_signal(cand).get("status") for cand in candidates
     }
     if "ok" not in firecrawl_statuses and firecrawl_statuses & {"quota_exceeded", "skipped_degraded"}:
         lines.append(
-            "_Firecrawl SERP search was unavailable for this entire run "
+            "_SERP search (Firecrawl/Serper) was unavailable for this entire run "
             "(quota exhausted) — no competitor domains were collected. "
             "All candidates in this run are labeled Estimated._"
         )
     elif "ok" not in firecrawl_statuses and firecrawl_statuses & {"transient_failure_after_retry"}:
         lines.append(
-            "_Firecrawl SERP search failed for every candidate in this run "
+            "_SERP search (Firecrawl/Serper) failed for every candidate in this run "
             "(transient errors after retry) — no competitor domains were "
             "collected._"
         )
@@ -75,14 +85,14 @@ def render_competitor_signals_md(category: str, candidates: list[dict], category
         # 了、credits 扣了、数据零产出。不注明的话读者只看到空列表，不知道是
         # 被限流还是这些词真没竞品。
         lines.append(
-            "_Firecrawl returned HTTP 200 with empty result sets for every "
+            "_SERP search returned HTTP 200 with empty result sets for every "
             "attempted candidate (soft rate limiting — credits were consumed "
             "but no data came back), then the run circuit-broke. No competitor "
             "domains were collected; all candidates are labeled Estimated._"
         )
 
     for cand in candidates:
-        domains = cand.get("signals", {}).get("firecrawl", {}).get("competitor_domains", [])
+        domains = _serp_signal(cand).get("competitor_domains", [])
         if domains:
             lines.append(f"- **{cand['text']}**: {', '.join(domains)}")
     return "\n".join(lines)
@@ -95,14 +105,14 @@ def _soft_rate_limited(candidates: list[dict]) -> bool:
     （正常的空结果，不该报限流）；有 skipped 但 ok 里混着有域名的，说明拿到过
     数据，也不是整轮限流。"""
     attempted = [
-        c.get("signals", {}).get("firecrawl", {})
+        _serp_signal(c)
         for c in candidates
-        if c.get("signals", {}).get("firecrawl", {}).get("status") == "ok"
+        if _serp_signal(c).get("status") == "ok"
     ]
     if not attempted:
         return False
     has_skipped = any(
-        c.get("signals", {}).get("firecrawl", {}).get("status") == "skipped_degraded"
+        _serp_signal(c).get("status") == "skipped_degraded"
         for c in candidates
     )
     return has_skipped and all(s.get("competitor_domain_count") == 0 for s in attempted)

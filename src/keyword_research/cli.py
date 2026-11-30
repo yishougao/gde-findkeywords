@@ -107,6 +107,8 @@ def run(
 
     run_state = {
         "firecrawl_degraded": False,
+        # Serper 优先（付费，.env 配置），未配置时 score 自动走 Firecrawl keyless
+        "serper_key": os.environ.get("SERPER_API_KEY") or None,
         "openpagerank_key": os.environ.get("OPENPAGERANK_API_KEY") or None,
         "transient_streak": 0,
         "empty_streak": 0,
@@ -129,7 +131,7 @@ def run(
                 "(soft rate limiting, credits still consumed) — circuit broken"
             )
         else:
-            reason = "firecrawl quota exhausted mid-run"
+            reason = "SERP source (serper/firecrawl) quota exhausted mid-run"
         print(
             f"[score] {reason} — remaining candidates degraded to Estimated",
             file=sys.stderr,

@@ -26,3 +26,14 @@ def _no_real_wiki_search(monkeypatch):
         score, "wiki_search",
         SimpleNamespace(resolve_title=lambda name, lang="en": None),
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_paid_serp_key(monkeypatch):
+    """测试绝不烧付费额度：仓库根 .env 的 SERPER_API_KEY 强制置空。
+
+    不能用 delenv——cli.main 的 load_env_file 会在 key 缺席时从 .env 重新
+    注入；置空字符串让 load_env_file 跳过（已存在的 env 优先），score 侧
+    `os.environ.get(...) or None` 得到 None → 走 Firecrawl（测试已 mock）。
+    需要验证 Serper 路径的测试自己 setenv 覆盖。"""
+    monkeypatch.setenv("SERPER_API_KEY", "")
