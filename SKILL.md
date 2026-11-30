@@ -48,8 +48,11 @@ keyword-research --category <品类名> --shop <店铺名> --json
 - `.env` 读**运行目录**（不是安装目录）；所有 key 可选，见 `.env.example`。
   `SCRAPER_OUTPUT_ROOT` 覆盖抓取数据根目录。
 - **诊断口诀**：若 `[seed] ... candidates after autocomplete expansion` 的数字与
-  base 相同，说明 Autocomplete 扩展静默失败（`expand_with_suggestions` 吞异常）。
-  多半是网络——先 `curl -m 8 "https://suggestqueries.google.com/complete/search?
+  base 相同，先排除两种正常情况——种子全超过 7 词（长句种子不发查询，见
+  `seed.MAX_SEED_QUERY_WORDS`）或联想结果全被清洗闸拦下（`seed.clean_suggestion`：
+  非 ASCII / 超 7 词 / 负向词 / 与种子重叠 ≤ 0.5）。都不是才轮到 Autocomplete
+  扩展静默失败（`expand_with_suggestions` 吞异常）。多半是网络——先
+  `curl -m 8 "https://suggestqueries.google.com/complete/search?
   client=firefox&q=test"` 试直连；不通就在运行目录 `.env` 里设
   `KEYWORD_RESEARCH_TRUSTED_PROXY=<代理地址>` 重跑。**不认 ambient 的
   `HTTPS_PROXY`**（上游安全设计），必须显式写。
@@ -104,7 +107,8 @@ keyword-research --category <品类名> --shop <店铺名> --json
 - `gap → guides`：操作形态词（how to / step），写成步骤教程。
 - `gap → research`：解释/原因形态词（why / what is），写成干货长文。
 - `gap → reviews`：对比形态词（vs / best / alternative），写成评测对比。
-- `covered` 列表：已有文章承接。**选题前扫一眼**——匹配是词集重叠的规则式
+- `covered` 列表：站内已有内容承接（博客文章 **+ 工具页 FAQ/标题/描述**）。
+  **选题前扫一眼**——匹配是词集重叠的规则式
   （去停用词、覆盖率 0.6、至少 2 个内容词），Estimated 级判断，可能有误判。
 - 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，
   按目标项目实际的目录结构映射，不要硬套。

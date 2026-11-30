@@ -162,11 +162,13 @@ def run(
     )
     if gap_site is not None:
         articles = site_seeds.load_articles(gap_site)
-        gap_stats = gap.analyze(scored, articles)
+        onpage = site_seeds.coverage_docs(gap_site)
+        gap_stats = gap.analyze(scored, articles, onpage=onpage)
         if gap_stats["active"]:
             print(
                 f"[gap] {gap_stats['covered']} covered / {gap_stats['gap']} gap "
-                f"vs {gap_stats['articles']} articles",
+                f"vs {gap_stats['articles']} articles + "
+                f"{gap_stats['onpage']} on-page docs",
                 file=sys.stderr,
             )
 

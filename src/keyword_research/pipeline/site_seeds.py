@@ -258,6 +258,35 @@ def article_seeds(articles: list[dict]) -> list[dict]:
     return seeds
 
 
+def coverage_docs(site_root: Path) -> list[dict]:
+    """工具页文案（页面标题/描述、FAQ/步骤/用例、llms 页面行）作为 gap 阶段的
+    「站内已有内容」比对文档。
+
+    与文章（load_articles）分开返回：gap 报告需要区分「已有文章承接」与
+    「工具页已有」两类覆盖来源。FAQ 在工具页上已经回答过的问题不能再标成
+    gap 推荐去写新文章（bg-remover 实测误判：页面 FAQ 被推进 gap 列表）。
+    id 形如 faq:home / page_title:white-background，同页多条加 #序号，
+    报告的 covered_by 直接展示。
+    """
+    site_root = Path(site_root)
+    seeds = []
+    seeds.extend(extract_page_copy(site_root))
+    seeds.extend(extract_secondscreen(site_root))
+    seeds.extend(extract_llms(site_root))
+    docs = []
+    seen: dict[str, int] = {}
+    for item in seeds:
+        base = f"{item['source_dimension']}:{item['category']}"
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        doc_id = base if n == 0 else f"{base}#{n + 1}"
+        docs.append({
+            "id": doc_id, "title": item["text"], "excerpt": "",
+            "category": "", "collection": "", "tags": [], "keywords": [],
+        })
+    return docs
+
+
 def load_seeds(site_root: Path, category: str) -> tuple[str, list[dict]]:
     """站点全部种子来源的汇总入口。返回 (label, candidates)。
 

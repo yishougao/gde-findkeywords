@@ -97,14 +97,15 @@ def test_variant_queries_deduped_across_sources(monkeypatch):
     monkeypatch.setattr(seed.time, "sleep", lambda s: None)
 
     def fn(q):
-        # 所有查询都返回同一个词，最终只能有一条
-        return {"suggestions": ["same result"]}
+        # 所有查询都返回同一个词，最终只能有一条（结果需与种子词面重叠，
+        # 否则被 clean_suggestion 的重叠闸拦下——那是另一个测试的主题）
+        return {"suggestions": ["seed same result"]}
 
     out = seed.expand_with_suggestions(
         [_cand("seed")], suggest_fn=fn, alphabet_soup=True,
         intent_templates=["free"],
     )
-    assert [c["text"] for c in out].count("same result") == 1
+    assert [c["text"] for c in out].count("seed same result") == 1
 
 
 def test_failing_variant_query_does_not_block_others(monkeypatch):

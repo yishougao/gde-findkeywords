@@ -160,6 +160,25 @@ def test_load_seeds_dedupes_by_text_and_labels_from_llms(fixture_site):
     assert seeds[0]["occurrence_count"] == 10
 
 
+def test_coverage_docs_covers_page_copy_and_faq(fixture_site):
+    # 工具页文案作为 gap 的「站内已有内容」比对文档：FAQ 不再被误判成 gap
+    docs = site_seeds.coverage_docs(fixture_site)
+    ids = [d["id"] for d in docs]
+    assert "page_title:white-background" in ids
+    assert "page_description:white-background" in ids
+    assert "faq:index" in ids  # ROUTE_TO_SLUG: home → index
+    assert "llms_page:index" in ids
+    # 同页多条 FAQ 加 #序号，id 不重复
+    assert len(ids) == len(set(ids))
+    titles = {d["title"] for d in docs}
+    assert "Is this background remover really free?" in titles
+    assert all(d["excerpt"] == "" for d in docs)
+
+
+def test_coverage_docs_missing_site_returns_empty(tmp_path):
+    assert site_seeds.coverage_docs(tmp_path / "absent") == []
+
+
 def test_load_seeds_missing_site_raises(tmp_path):
     with pytest.raises(site_seeds.SiteSeedsMissingError, match="no seed sources"):
         site_seeds.load_seeds(tmp_path, "x")
