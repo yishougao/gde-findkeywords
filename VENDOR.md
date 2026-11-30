@@ -29,7 +29,7 @@
 
 改前必读：这些是对 vendored 文件的实质偏离，升级上游时要重新应用。
 
-### `connectors/_http.py` — 受信代理开关（2026-11-29）
+### `connectors/_http.py` — 受信代理开关（2026-11-29）+ 本地缓存/抖动退避（2026-11-30）
 
 - **动机**：上游在 `get()` 里硬编码 `ProxyHandler({})` 禁 ambient proxy（DNS
   pinning 需进程内解析）。本机网络下 `suggestqueries.google.com` 被 DNS 污染
@@ -43,6 +43,21 @@
   "higher-tier integrations can configure their own trusted proxy"，本改动
   是给该逃生口接线。
 - **连带**：`import os` 提到模块顶部（原文件未 import os）。
+
+**2026-11-30 追加（Phase 1&2）**：
+
+- **opt-in 本地缓存**：`get()` 新增 `cache_connector=None` 参数（默认 None
+  = 行为与上游逐字一致）。传入后同 (connector, url) 在 TTL 内读本地 SQLite
+  （见自研 `_cache.py`）；仅无 body 的 GET 请求参与，仅缓存无错误的 2xx
+  非截断响应，命中带 `from_cache: True`。POST/错误响应绝不缓存。
+  `_cache` 通过按路径读源码 exec 懒加载（`_load_cache_module`）——
+  `_http.py` 会被 `_loader` 单文件加载、还会在 `get_hard_deadline` 的 spawn
+  子进程里重新 exec，两种场景都不能用相对导入。
+- **429/5xx 带抖动指数退避**：原实现只重试 429/503 且退避无抖动
+  （`(2**attempt)*2`，多客户端同步重试会踩踏）。现改为
+  `429 or 500<=status<=599` 全部重试，退避加 `random.uniform(0, base)`
+  抖动；Retry-After 仍是下限、`max_retry_after` 仍是上限（原有语义不变）。
+- **连带 import**：`base64`、`random` 提到模块顶部。
 
 ### `pipeline/score.py` — 三种熔断 + 标题解析（自研文件，非 vendor，记此备查）
 
@@ -70,10 +85,29 @@
 尝试过的 ok 都是 0 域名」——只在整轮零产出时才注明，正常空结果与混合情形
 保持沉默，避免把「这批词真没竞品」误报成限流。
 
+### `connectors/suggest.py` — 多源扩词（2026-11-30，Phase 1&2）
+
+- **动机**：单源 Google 被墙/限流时扩词阶段整体静默失败（VENDOR.md 顶部
+  记录过的实际故障）。新增 Bing、DuckDuckGo 两个免费联想源合并去重。
+- **改动**：
+  - `build_query`/`fetch_one` 增加 `source` 参数（google/bing/duckduckgo）。
+    DDG 与 Google 同构（`[query, [suggestions]]`）共用解析器；Bing 无官方
+    JSON 端点，`AS/Suggestions` 返回 HTML 片段，用正则提取 `query="..."`
+    属性（`parse_bing_suggestions`，HTML 实体反转义）。Bing 的 `cvid` 必需，
+    用 `uuid5(query)` 确定性派生——随机 uuid4 会让缓存键永远 miss。
+  - `suggest()` 遍历 seeds × sources，按首次出现顺序合并去重；`status`
+    语义改为**任一源 2xx 即成功**（单源被墙不拖垮整体），`errors` 逐笔
+    记录 `source`。返回结构是旧结构的超集（新增 `sources`/`requests_made`）。
+  - fetch 异常兜底：单源抛异常记入 errors 并继续（与旧行为一致）。
+  - 所有请求走 `cache_connector="suggest"` 接入本地缓存。
+- **WARNING_TEXT** 同步扩展为三源提示。
+
 ## 本次新增的自研文件（非 vendor，无上游对应物）
 
 | 文件 | 职责 |
 |---|---|
+| `connectors/_cache.py` | 本地 SQLite 响应缓存（stdlib sqlite3，TTL 默认 14 天，env `KW_CACHE_TTL_DAYS`/`KW_CACHE_DB` 可调）。`_http.get()` 经 `cache_connector` 参数 opt-in 接入 |
+| `connectors/serp_searxng.py` | 自托管 SearXNG SERP 采样（`SEARXNG_URL` env，`/search?format=json`，前 N 条有机结果提取）。免费替代/补充 Firecrawl 的竞品信号；对 loopback 地址显式 `allow_private=True`（仅对 env 配置放宽，见模块 docstring） |
 | `connectors/wiki_search.py` | MediaWiki list=search 标题解析（keyless）。**思想**取自上游 `kg.py` 的「名字→条目标题」能力，但只取这一件事自研实现——上游 kg.py 是 Wikidata/SPARQL/reconcile 全家桶（433 行），本工具用不上，整搬会引入用不到的表面积 |
 | `pipeline/opportunity.py` | 机会分。**思想**取自内容营销方法论的 `Opportunity = (Volume × Intent Value) / Difficulty` 与 NOT_SCORED 规则；**公式按本工具信号集重实现**（无 Volume，改用意图价值 ÷ 实测竞品域数），见该模块 docstring |
 | `pipeline/topics.py` | 语义主题聚合。**思想**取自 ZensInk `keyword_cluster` 的 IDF 加权 + 贪心质心（防单链 chaining）；分词复用本包 `textnorm`，阈值与标签算法自定 |

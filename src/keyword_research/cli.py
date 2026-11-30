@@ -66,12 +66,16 @@ def run(
     seed_source: str = "product-specs",
     site_root: Path | None = None,
     profile: str | None = None,
+    alphabet_soup: bool = False,
+    intent_templates: tuple[str, ...] = (),
 ) -> int:
     """对一个品类跑完整流水线。返回进程退出码（见模块 docstring）。
 
     output_root 为 None 时用 report.OUTPUT_ROOT（测试 monkeypatch 该属性）。
     sleep_seconds 为 None 时运行时读模块全局 CALL_SLEEP_SECONDS——不能做成
     默认参数值，def 时绑定会让测试的 monkeypatch 失效。
+    alphabet_soup / intent_templates 为可选扩词变体（默认关，见 seed 模块
+    常量 VARIANT_TOP_N / INTENT_TEMPLATES）。
     """
     if sleep_seconds is None:
         sleep_seconds = CALL_SLEEP_SECONDS
@@ -87,7 +91,14 @@ def run(
         time.sleep(sleep_seconds)
         return suggest.suggest(query)
 
-    candidates = seed.expand_with_suggestions(candidates, suggest_fn=suggest_fn)
+    # 变体查询成批发出时加随机休眠（0.3~1.0s）防风控；仅变体开启时生效，
+    # 默认路径完全保持旧节奏。
+    sleep_range = seed.VARIANT_SLEEP_RANGE if (alphabet_soup or intent_templates) else None
+    candidates = seed.expand_with_suggestions(
+        candidates, suggest_fn=suggest_fn,
+        alphabet_soup=alphabet_soup, intent_templates=intent_templates,
+        sleep_range=sleep_range,
+    )
     print(f"[seed] {len(candidates)} candidates after autocomplete expansion", file=sys.stderr)
 
     if profile is None:
@@ -239,6 +250,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--sleep", type=float, default=None,
         help=f"每次网络调用间的限速秒数（默认 {CALL_SLEEP_SECONDS}；批量跑可压低）",
     )
+    parser.add_argument(
+        "--alphabet-soup", action="store_true",
+        help="对 top-N 高频候选追加 '<词> a' .. '<词> z' 扩词查询（可选，默认关）",
+    )
+    parser.add_argument(
+        "--intent-templates", action="store_true",
+        help="对 top-N 高频候选追加意图修饰词模板查询（free/online/how to/vs/"
+             "without watermark，可选，默认关）",
+    )
     return parser
 
 
@@ -254,6 +274,8 @@ def main(argv=None) -> int:
     run_kwargs = dict(
         snapshot=args.snapshot, output_root=output_root, sleep_seconds=args.sleep,
         seed_source=args.seed_source, site_root=site_root, profile=args.profile,
+        alphabet_soup=args.alphabet_soup,
+        intent_templates=seed.INTENT_TEMPLATES if args.intent_templates else (),
     )
     if args.as_json:
         summary = run_summary(args.shop, args.category, **run_kwargs)
