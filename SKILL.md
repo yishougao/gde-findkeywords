@@ -1,5 +1,5 @@
 ---
-name: keyword-research
+name: gde-findkeywords
 version: 0.1.0
 description: "关键词研究与选题排期：对一个品类或站点跑 seed → Google Autocomplete 扩展 → 意图分类 → 信号打分 → 聚类 → 报告流水线，产出候选词、主题聚类、竞品信号与内容缺口（covered/gap）报告，回答『下一篇该写什么、写成哪种类型』。当用户要找长尾关键词、做选题/内容缺口分析、评估关键词竞争难度、或为博客/落地页规划承接词时使用。不用于写文章正文（写作用写作类技能）、不出图（用配图类技能）。"
 metadata:
