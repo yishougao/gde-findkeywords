@@ -31,8 +31,11 @@
 - 信号槽位 `signals["searxng"]`，下游回退链（`report._serp_signal`、`opportunity`）已同步插入中间层。
 - conftest 新增 autouse 置空 `SEARXNG_URL`（防测试直连自托管实例，与 SERPER_API_KEY 同款约定）。
 - 新增测试 9 条（test_serp_searxng.py：is_configured、三条级联路径、下游槽位、cli 端到端），全量 **211 passed**。
-- **本地实例已跑通**（2026-12-01）：`~/DockerServices/searxng`（按 DockerServices 规范：compose + `data/searxng/settings.yml` 显式开 `formats:[html,json]` + `limiter:false`，绑 `127.0.0.1:8888`）。两个网络要点：①拉镜像走 OrbStack daemon 代理（`host.docker.internal:31085`；原配 31080 是另一个
-  `xray-github-config.json` 实例，实测能通但延迟 1-6s 波动、会间歇超时，31085 代理池稳定 0.3-0.8s）；②**容器出站必须在 compose 里大小写显式覆盖**（daemon 会注入小写 `http_proxy`，只写大写会被压过），引擎查询国内直连必超时、零结果。`.env` 已配 `SEARXNG_URL=http://127.0.0.1:8888`；真实链路自检通过（连接器 200 → 域名提取 → 机会分弱竞品识别，20 条真实结果）。已知限制：DDG 引擎被 CAPTCHA（正常，其余引擎可用）。
+- **本地实例已跑通**（2026-12-01）：`~/DockerServices/searxng`（按 DockerServices 规范：compose + `data/searxng/settings.yml` 显式开 `formats:[html,json]` + `limiter:false`，绑 `127.0.0.1:8888`）。两个网络要点：①拉镜像走 OrbStack daemon **原配**代理 `host.docker.internal:31080`（`~/.orbstack/config/docker.json`，
+  `xray-github-config.json` 实例）——**保持原样、不得擅自改**（曾临时改为 31085，经用户要求已还原；31080 实测能通但延迟
+  1-6s 波动、偶发超时，最初拉镜像失败即撞上该窗口，再遇拉取超时必须先与用户确认再动配置）；②**容器出站必须在
+  searxng 自己的 compose 里大小写显式覆盖**为代理池 `31085`（daemon 会注入小写 `http_proxy=31080`，只写大写会被压过；
+  compose 显式环境变量优先于 daemon 注入，二者独立共存），引擎查询国内直连必超时、零结果。`.env` 已配 `SEARXNG_URL=http://127.0.0.1:8888`；真实链路自检通过（连接器 200 → 域名提取 → 机会分弱竞品识别，20 条真实结果）。已知限制：DDG 引擎被 CAPTCHA（正常，其余引擎可用）。
 
 ## 已完成：三项逻辑优化（commit `ceba7dc`，用户 2026-12 逐条确认决策）
 
