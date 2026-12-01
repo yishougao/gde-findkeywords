@@ -1,71 +1,47 @@
-# HANDOFF — gde-findkeywords 关键词研究流水线
+# HANDOFF
 
-> 上一会话交接文档。项目根目录：`/Users/mac/SkillLibrary/gde-findkeywords`
-> 最后更新：2026-12-01（会话结束时状态）
+> 上一会话（2026-12-01）交接文档。为保持最新，本文件已整体重写；旧版在 git 历史（commit 27553f8）。
 
-## 1. 当前状态（一句话）
+## 一句话状态
 
-报告污染治理三件套已全部合入 `main`（HEAD = `35cc4d7`），测试 **198 passed**，
-bg-remover 真实端到端跑通：200/200 Measured、机会分全出、垃圾词清零。
-**仓库只剩 main 一个分支，无未合并 PR。**
+6 条弱残留扩词已清理并合入 main（`d9e7bd3`，200 测试全绿）；**当前待办：输出目录「每轮覆盖」改「归档追加」的方案 A 已提给用户，等确认后开工**。
 
-## 2. 本会话完成的工作（细节看 git log，不在此复述）
+## 本会话完成的工作
 
-- **① 种子治理 + 清洗闸**（`pipeline/seed.py`）：长句种子（>7 词）不发扩词查询、
-  单内容词种子（如步骤标题 `Download`）不扩词、扩词结果四道清洗闸
-  （`clean_suggestion`：非 ASCII / >7 词 / 负向词表 / 与种子内容词重叠 ≤0.5）
-- **③ gap 覆盖集**（`pipeline/site_seeds.py` 的 `coverage_docs` + `pipeline/gap.py`
-  的 `onpage` 参数）：工具页 FAQ/标题/描述算「站内已有内容」，不再误判成 gap
-- **② Serper 接入**（`connectors/serper.py` 新建 + `pipeline/score.py`）：
-  `SERPER_API_KEY` 非空时逐词查 Serper（信号写 `signals["serper"]`），否则回退
-  Firecrawl；响应落 `_cache`（TTL 内重跑零扣额，缓存命中不入账）
-- 过程中修复：xray-pool 代理（`127.0.0.1:31085`）僵死导致 Serper 全灭，
-  `launchctl kickstart -k gui/$(id -u)/com.user.xray-pool` 恢复
+1. **核实 bg-remover 端到端产物可用**：`output/bg-remover/`（11-30 跑的）200/200 Measured、机会分全出、信号全走 Serper，可直接用于选题。注意 HANDOFF 旧版写的 `opportunity.md` 不存在——report.py 只产四件套（candidates/clusters/competitor-signals/gap），机会分在 candidates.json 的 `opportunity` 字段，旧版是笔误。
+2. **清理弱残留词（用户选定范围，commit `d9e7bd3`）**：
+   - [seed.py](src/keyword_research/pipeline/seed.py) `expand_with_suggestions`：`step_title` 种子不发扩词查询（根因：站内操作指引不是搜索语言，实测 19 条 step_title 扩词全是弱词，不止那 6 条；种子保留为可追溯候选词）。
+   - [gap.py](src/keyword_research/pipeline/gap.py) `analyze`：单内容词候选（< `MIN_MATCHED_TOKENS`）不标注 `content_status`——结构性永远判 gap 的裸「Download」不再进选题清单，candidates.json 仍保留。
+   - 新增测试 2 条（test_seed_cleaning.py、test_gap.py），全量 **200 passed**。
+   - 已用真实 candidates.json 核对：6 条残留扩词 + 裸 Download 全部被新规则拦住。
+3. **commit 习惯确认**：HANDOFF.md 已入库（`27553f8`）；`docs/free-google-tools.md` 是用户自己的，**不要提交**；`output/` 不进 git。
 
-## 3. 用户明确的工作流约定（必须遵守）
+## 当前进行中：输出目录覆盖 → 归档追加（等用户确认方案）
 
-- **直接在 main 上提交**，不开分支、不开 PR（用户 2026-12-01 明确推翻了此前
-  「开分支→PR→用户手动合并」的流程）
-- 改代码前先提交现有未提交改动；测试全绿再提交
-- **只管这个仓库**，infra / markitdown-workflow 等其他仓库归用户自己管
-- 代理逐命令/进程级指定，**绝不做 shell 全局 export**
-- 文档保持简洁：不写修订说明、不写「拟入选」之类的清单
-- 先查代码证实想法再动手；用户问「是不是 bug」时先逐条核实再给结论
-- 所有回复、文档、注释一律简体中文
+**背景**：`report.write_report` 每次 `write_text` 直接覆盖顶层四文件，旧报告重跑即丢；`--snapshot` 可选且 `history/<date>` 同一天多次运行也覆盖；另有 gap.md 在新一轮 gap 未激活时既不写不删的过期残留 bug。
 
-## 4. 环境与坑
+**已提方案（用户尚未回复选哪个）**：
 
-- **本会话没有直接的 Shell 工具**：git / pytest / 跑流水线都通过
-  `Agent(subagent_type="general-purpose")` 委托执行（子代理有 Shell）
-- 仓库根 `.env`（gitignore 不入库）：`KEYWORD_RESEARCH_TRUSTED_PROXY=
-  http://127.0.0.1:31085`、`SERPER_API_KEY=***（值勿写入任何文档/提交）
-- **代理僵死无自动探测**：跑分全灭（全是 transient）时先
-  `curl -x http://127.0.0.1:31085 https://www.google.com/generate_204` 验代理，
-  不通就 kickstart（见 §2）
-- 付费额度纪律：测试里 `tests/conftest.py` 的 autouse fixture 强制把
-  `SERPER_API_KEY` 置空，任何测试都不得烧真额度
-- 未跟踪文件（不要误提交）：`docs/free-google-tools.md`（用户自己的）、
-  `output/` 下的站点跑批产物
+- **方案 A（推荐，已详细展开给用户）**：顶层四文件永远是最新一轮镜像（路径不变，run_summary/测试/人工阅读零改动）；每轮完整四文件自动归档到 `output/<category>/history/<date>_<HHMMSS>/`（时间戳解决同日覆盖）；`--snapshot` 反转为默认开、新增 `--no-snapshot`；顺手修 gap.md 过期残留（归档后顶层按本轮实际产出重建，缺的文件删掉）。改动约 30 行，report.py + cli.py + 新测试。
+- 方案 B（每轮独立时间戳目录 + latest 指针）：所有现有读者都要改，不推荐。
+- 方案 C（candidates.json 跨轮按词合并）：语义完全不同，是另一个功能，除非用户明确要。
 
-## 5. 已知残留（不紧急，按需处理）
+**关键约束**：`run_summary`（cli.py L193）读 `root / category / "candidates.json"` 固定路径，现有多个测试同读该路径——顶层路径不能变。
 
-- `download jpeg viewer` 等 6 条弱残留扩词（父种子 `Download the JPEG` 多词过闸，
-  与业务沾边，用户未要求处理）
-- 代理 31085 僵死问题只做了手动恢复，没有监控/自动重启（infra 仓库归用户管）
-- SearXNG 连接器已建但仍未接入 score（Serper 额度用完后的免费替代，见
-  `docs/serper-dataforseo.md` §2）
+## 已知残留（不紧急）
 
-## 6. 关键参考（细节都在这里，不重复）
+- Serper 代理监控/自动重启在用户自己的 infra 仓库（`~/Products/claude-automation/serper-automation`），本仓库只做 80% 配额告警。
+- SearXNG 连接器未接入 score，作为 Serper 额度过期后的免费回退（依据 `docs/serper-dataforseo.md` §2）。
 
-- 项目自述与用法：`SKILL.md`（含扩词质量闸诊断口诀、gap covered 语义）
-- 数据源选型与额度：`docs/serper-dataforseo.md`
-- 最近端到端产物：`output/bg-remover/`（candidates.json、gap.md、
-  competitor-signals.md、opportunity.md）
-- 测试：`uv run pytest -q`（198 条，零真实网络，mock 到 connector 层）
+## 项目约定（速记）
 
-## 7. Suggested skills
+- 直接在 main 上提交；改代码前先提交未提交改动；`uv run pytest -q` 全绿再提交。
+- 零网络单元测试可直跑（suggest/score 全 mock）；跑真实流水线才需代理。
+- 测试命令：`uv run pytest -q`。
+- 输出默认 `output/`（CWD 相对），`--output-dir` 覆盖。
 
-下个会话建议按需调用 Skill 工具：
+## suggested skills
 
-- **keyword-research** — 本项目自带的技能，跑/理解整条流水线与报告语义前先加载
-- **handoff-my** — 会话结束需要再交接时使用
+- **gde-handoff**：本会话结束时再交接，覆盖写根目录 HANDOFF.md。
+- **keyword-research**：跑新站点/新选题流水线，或查扩词质量闸、gap 判定规则时调用。
+- 不需要的：写文章用写作类技能、出图用配图类技能（见 SKILL.md 分工）。
