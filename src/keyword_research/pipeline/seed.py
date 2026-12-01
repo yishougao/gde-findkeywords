@@ -15,6 +15,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from .textnorm import tokenize
+
 
 def default_scraper_root() -> Path:
     """抓取数据根目录：env SCRAPER_OUTPUT_ROOT 优先（服务器/他机部署时覆盖），
@@ -54,6 +56,29 @@ INTENT_TEMPLATES = ["free", "online", "how to", "vs", "without watermark"]
 VARIANT_TOP_N = 20
 # 批量变体请求间的随机休眠（防风控）；仅变体查询触发，基础查询保持原速。
 VARIANT_SLEEP_RANGE = (0.3, 1.0)
+
+# ── 扩词质量闸（bg-remover 实测暴露的报告污染）──────────────────────
+# 长句种子不做扩词查询：Google Autocomplete 对整句只按尾部 1-2 个词联想，
+# 尾部是语境词时整批跑偏（实测扩出 vue/react、studios for rent、
+# …your device ran into）。长句仍作为候选词保留（可追溯站点文案），
+# 只是不产生变体——治本在查询端，不在结果端。
+MAX_SEED_QUERY_WORDS = 7
+# 单内容词种子不扩词：「Download」（步骤标题）这类词的联想全是别的软件名
+# （实测扩出 download firefox/anydesk/windows 11…，还冲上机会分榜首）。
+# 词面重叠闸拦不住——单 token 种子与任何同词结果重叠率恒为 1.0。
+MIN_EXPAND_CONTENT_TOKENS = 2
+# 扩词结果词数上限：超长结果基本是「种子 + 跑偏后缀」的拼接（实测 10 词起）。
+MAX_SUGGESTION_WORDS = 7
+# 负向词表：与业务无关的意图（本地线下、前端框架、餐饮等）。词面重叠闸
+# 拦不住「instant noodles white background」这种与种子高度重叠的语义串味，
+# 由它兜底。发现新的跑偏形态在这里补（全局清单，b2b/consumer 共用）。
+NEGATIVE_PATTERNS = (
+    r"near me", r"near you", r"\blocations?\b", r"for rent",
+    r"\bwalgreens\b", r"\bcvs\b", r"\bboise\b",
+    r"\bvue\b", r"\breact\b", r"\bdefinecomponent\b",
+    r"\bnoodles\b", r"\bsalon\b", r"\bllc\b", r"\bcooking\b",
+)
+_NEGATIVE_RE = re.compile("|".join(NEGATIVE_PATTERNS), re.IGNORECASE)
 
 
 class SeedDataMissingError(Exception):
@@ -146,6 +171,30 @@ def generate_seed_candidates(
     return ordered[:max_candidates]
 
 
+def clean_suggestion(text: str, seed_tokens: set[str]) -> str | None:
+    """扩词结果清洗闸：返回可用文本，丢弃返回 None。
+
+    四道闸（实测数据定的阈值，见模块常量注释）：
+    1. 非 ASCII → 丢（英文站混入日文/中文补全，实测 33 条）；
+    2. 超过 MAX_SUGGESTION_WORDS → 丢（种子+跑偏后缀的拼接）；
+    3. 命中负向词表 → 丢（本地线下/无关意图）；
+    4. 与种子的内容词重叠率 ≤ 0.5 → 丢（联想已漂到别的主题：
+       "Precision cutouts" → "precision cuts in cooking" 恰好 0.5，
+       取严格大于才拦得住）。
+    """
+    if not text.isascii():
+        return None
+    if len(text.split()) > MAX_SUGGESTION_WORDS:
+        return None
+    if _NEGATIVE_RE.search(text):
+        return None
+    if seed_tokens:
+        shared = len(tokenize(text) & seed_tokens)
+        if shared / len(seed_tokens) <= 0.5:
+            return None
+    return text
+
+
 def expand_with_suggestions(
     candidates: list[dict],
     suggest_fn,
@@ -172,6 +221,9 @@ def expand_with_suggestions(
     扩展后重新套用 max_candidates 上限（design doc Global Constraint：候选词
     笛卡尔积总量单次运行不超过 200 条），优先保留高频组合，同一策略见
     generate_seed_candidates。
+
+    质量闸（MAX_SEED_QUERY_WORDS / clean_suggestion）：长句种子不发查询但
+    保留为候选词；扩词结果过四道清洗，噪声不进池。
     """
     expanded = list(candidates)
     seen = {c["text"].lower() for c in candidates}
@@ -179,6 +231,10 @@ def expand_with_suggestions(
     # 查询清单：(查询文本, 父候选)。默认只有基础查询（与旧版顺序一致）。
     queries: list[tuple[str, dict]] = []
     for idx, parent in enumerate(candidates):
+        if len(parent["text"].split()) > MAX_SEED_QUERY_WORDS:
+            continue  # 长句种子：不扩词，仍保留为候选词（见常量注释）
+        if len(tokenize(parent["text"])) < MIN_EXPAND_CONTENT_TOKENS:
+            continue  # 单内容词种子：联想必然跑偏，见 MIN_EXPAND_CONTENT_TOKENS
         queries.append((parent["text"], parent))
         if idx >= variant_top_n:
             continue
@@ -194,9 +250,12 @@ def expand_with_suggestions(
             suggestions = result.get("suggestions", []) if isinstance(result, dict) else []
         except Exception:
             suggestions = []
+        seed_tokens = tokenize(parent["text"])
         for text in suggestions:
             key = text.lower()
             if key in seen:
+                continue
+            if clean_suggestion(text, seed_tokens) is None:
                 continue
             seen.add(key)
             expanded.append({

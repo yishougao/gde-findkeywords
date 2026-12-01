@@ -61,6 +61,32 @@ def test_inactive_when_no_articles():
     assert "content_status" not in candidates[0]  # 不标注，调用方据此跳过 gap.md
 
 
+def test_onpage_doc_marks_faq_covered():
+    # 页面上已回答的 FAQ 不能再标 gap 推荐去写新文章（bg-remover 实测误判）
+    candidates = [_cand("Is this background remover really free?")]
+    onpage = [{
+        "id": "faq:home", "title": "Is this background remover really free?",
+        "excerpt": "", "category": "", "tags": [], "keywords": [],
+    }]
+    stats = gap.analyze(candidates, [_article()], onpage=onpage)
+
+    assert candidates[0]["content_status"] == "covered"
+    assert candidates[0]["covered_by"] == "faq:home"
+    assert stats["onpage"] == 1
+
+
+def test_onpage_only_site_still_active():
+    # 没有博客文章但有工具页文案：覆盖比对依然有意义，不再整轮 inactive
+    candidates = [_cand("anything odd")]
+    onpage = [{
+        "id": "page_title:home", "title": "Instant white background",
+        "excerpt": "", "category": "", "tags": [], "keywords": [],
+    }]
+    stats = gap.analyze(candidates, [], onpage=onpage)
+    assert stats["active"] is True
+    assert stats["articles"] == 0
+
+
 def test_suggest_collection_rules():
     assert gap.suggest_collection(_cand("jpg vs png vs webp")) == "reviews"
     assert gap.suggest_collection(_cand("best background remover alternatives")) == "reviews"

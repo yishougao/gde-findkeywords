@@ -1,10 +1,14 @@
-"""pipeline/gap.py — Phase Gap: 候选词 vs 站点现有文章的内容缺口分析。
+"""pipeline/gap.py — Phase Gap: 候选词 vs 站点现有内容的内容缺口分析。
 
 回答的问题不是「哪些词有流量」（score 阶段已答），而是「下一篇该写什么」：
-每个候选词比对现有文章的 title/excerpt/tags/seo.keywords，标 covered（已有
-文章承接）或 gap（没人写），gap 词给出建议承接集合（guides/research/reviews
-——对应 bg-remover content.schema.yaml 的三个 collection，写文章选类型 =
-放进哪个目录）。
+每个候选词比对两类站内已有内容——文章（title/excerpt/tags/seo.keywords）
+与工具页文案（onpage：FAQ/页面标题/描述，来自 site_seeds.coverage_docs），
+标 covered（站内已有内容承接）或 gap（没人写），gap 词给出建议承接集合
+（guides/research/reviews——对应 bg-remover content.schema.yaml 的三个
+collection，写文章选类型 = 放进哪个目录）。
+
+工具页文案必须参与比对：FAQ 已经在页面上回答过的问题，再标 gap 推荐去写
+新文章是误判（bg-remover 实测：页面 FAQ 被推进 gap 列表）。
 
 匹配是词集重叠的规则式实现（去停用词后按覆盖率判定），不引入 embedding：
 候选词与文章标题同源（都来自站点文案或同一主题），重叠率已经足够区分；
@@ -39,7 +43,7 @@ def suggest_collection(candidate: dict) -> str:
     guides  ← 操作形态（how to / how do / step）
     research← 解释/原因形态（why、what is）与其余信息词
 
-    只对 gap 有意义；covered 词已有文章承接，不需要建议。"""
+    只对 gap 有意义；covered 词站内已有内容，不需要建议。"""
     text = candidate["text"].lower()
     if (
         " vs " in f" {text} "
@@ -52,35 +56,41 @@ def suggest_collection(candidate: dict) -> str:
     return "research"
 
 
-def analyze(candidates: list[dict], articles: list[dict]) -> dict:
+def analyze(candidates: list[dict], articles: list[dict],
+            onpage: list[dict] | None = None) -> dict:
     """给每个候选词就地标注 content_status，并返回汇总统计。
 
-    articles 为空时直接返回空统计、不标注——「没有文章」时全量 gap 是同义
-    反复，报告价值为零，调用方（cli）据此跳过 gap.md。"""
-    if not articles:
-        return {"articles": 0, "covered": 0, "gap": 0, "active": False}
+    onpage：工具页文案比对文档（site_seeds.coverage_docs）——FAQ/页面标题等
+    已发布内容也参与覆盖比对，避免把页面上已回答的问题标成 gap。
 
-    article_tokens = [
-        (article, tokenize(
+    articles 与 onpage 都为空时返回空统计、不标注——「站内什么内容都没有」
+    时全量 gap 是同义反复，报告价值为零，调用方（cli）据此跳过 gap.md。"""
+    docs = list(articles) + list(onpage or [])
+    if not docs:
+        return {"articles": 0, "onpage": 0, "covered": 0, "gap": 0,
+                "active": False}
+
+    doc_tokens = [
+        (doc, tokenize(
             " ".join([
-                article.get("title", ""),
-                article.get("excerpt", ""),
-                article.get("category", ""),
-                " ".join(article.get("tags", [])),
-                " ".join(article.get("keywords", [])),
+                doc.get("title", ""),
+                doc.get("excerpt", ""),
+                doc.get("category", ""),
+                " ".join(doc.get("tags", [])),
+                " ".join(doc.get("keywords", [])),
             ])
         ))
-        for article in articles
+        for doc in docs
     ]
 
     covered = gap_count = 0
     for cand in candidates:
         cand_tokens = tokenize(cand["text"])
         best_id, best_tokens, best_cov = None, set(), 0.0
-        for article, tokens in article_tokens:
+        for doc, tokens in doc_tokens:
             cov = coverage(cand_tokens, tokens)
             if cov > best_cov:
-                best_id, best_tokens, best_cov = article["id"], tokens, cov
+                best_id, best_tokens, best_cov = doc["id"], tokens, cov
         matched = len(cand_tokens & best_tokens)
         if best_cov >= COVERAGE_THRESHOLD and matched >= MIN_MATCHED_TOKENS:
             cand["content_status"] = "covered"
@@ -102,7 +112,8 @@ def analyze(candidates: list[dict], articles: list[dict]) -> dict:
     for cand in gap_words:
         cand["topic"] = member_topic.get(cand["text"], cand["text"])
 
-    return {"articles": len(articles), "covered": covered, "gap": gap_count,
+    return {"articles": len(articles), "onpage": len(onpage or []),
+            "covered": covered, "gap": gap_count,
             "active": True, "topics": topic_groups}
 
 
@@ -112,7 +123,13 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
         f"# {category} — Content Gap",
         "",
         f"- 现有文章：{stats['articles']} 篇",
-        f"- covered（已有文章承接）：{stats['covered']}",
+    ]
+    if stats.get("onpage"):
+        lines.append(
+            f"- 站内工具页文案：{stats['onpage']} 条（FAQ/标题/描述，算已有内容）"
+        )
+    lines += [
+        f"- covered（站内已有内容承接）：{stats['covered']}",
         f"- gap（没人写，选题候选）：{stats['gap']}",
         f"- 语义主题：{len(stats.get('topics', []))} 个",
         "",
