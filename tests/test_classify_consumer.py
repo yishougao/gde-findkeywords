@@ -31,6 +31,38 @@ def test_geo_starts_cover_consumer_question_forms():
     assert cand["geo_friendly"] is True
 
 
+def test_expansion_gets_surface_intent_tags():
+    # Autocomplete 扩展词没有 modifier 信号、profile 信号又标不上——词面规则
+    # 补标（burlnest 实测：162 个扩展词 0 标签，意图维度整轮失效）
+    cand = classify_candidate({"text": "cat urn etsy", "is_expansion": True},
+                              profile="consumer")
+    assert cand["intent_tags"] == ["BOFU"]
+
+    cand = classify_candidate({"text": "memory box ideas", "is_expansion": True},
+                              profile="consumer")
+    assert cand["intent_tags"] == ["MOFU"]
+
+
+def test_site_copy_word_not_surface_tagged():
+    # 词面规则只作用于搜索语言词（manual_seed / 扩展词），站内操作文案不套用
+    cand = classify_candidate({"text": "cat urn etsy"}, profile="consumer")
+    assert cand["intent_tags"] == []
+
+
+def test_manual_seed_gets_surface_intent_tags():
+    cand = classify_candidate(
+        {"text": "wooden gift box price", "source_dimension": "manual_seed"},
+        profile="consumer")
+    assert "BOFU" in cand["intent_tags"]
+
+
+def test_surface_rule_does_not_duplicate_profile_tag():
+    # profile 已标 BOFU（best）时，词面规则不重复追加
+    cand = classify_candidate({"text": "best cat urn", "is_expansion": True},
+                              profile="consumer")
+    assert cand["intent_tags"] == ["BOFU"]
+
+
 def test_cluster_label_uses_dimension_when_value_equals_category():
     # site-pages 种子：source_value 与 category 同为页面 slug，label 不能渲染成
     # 「white-background · white-background」，改用文案类型（faq）

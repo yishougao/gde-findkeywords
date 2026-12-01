@@ -68,6 +68,7 @@ def run(
     profile: str | None = None,
     alphabet_soup: bool = False,
     intent_templates: tuple[str, ...] = (),
+    ignore_covered: bool = False,
 ) -> int:
     """对一个品类跑完整流水线。返回进程退出码（见模块 docstring）。
 
@@ -171,7 +172,10 @@ def run(
     if gap_site is not None:
         articles = site_seeds.load_articles(gap_site)
         onpage = site_seeds.coverage_docs(gap_site)
-        gap_stats = gap.analyze(scored, articles, onpage=onpage)
+        blacklist = gap.load_blacklist(Path.cwd() / "blacklist.txt")
+        gap_stats = gap.analyze(scored, articles, onpage=onpage,
+                                ignore_covered=ignore_covered,
+                                blacklist=blacklist)
         if gap_stats["active"]:
             print(
                 f"[gap] {gap_stats['covered']} covered / {gap_stats['gap']} gap "
@@ -179,6 +183,18 @@ def run(
                 f"{gap_stats['onpage']} on-page docs",
                 file=sys.stderr,
             )
+            if ignore_covered:
+                print(
+                    "[gap] ignore-covered: existing articles treated as "
+                    "rewrite targets, covered comparison disabled",
+                    file=sys.stderr,
+                )
+            if gap_stats.get("blacklisted"):
+                print(
+                    f"[gap] blacklist: {gap_stats['blacklisted']} noise words "
+                    "excluded from topics (blacklist.txt)",
+                    file=sys.stderr,
+                )
 
     # 显式传 output_root：Python 默认参数在函数定义时绑定，调用时读 report 模块
     # 属性才能被测试 monkeypatch 感知（原版 main.py 的同一条注释，语义未变）。
@@ -223,6 +239,10 @@ def run_summary(shop: str, category: str, **kwargs) -> dict:
             summary["covered_count"] = sum(
                 1 for c in candidates if c.get("content_status") == "covered"
             )
+            summary["blacklisted_count"] = sum(
+                1 for c in candidates
+                if c.get("content_status") == "blacklisted"
+            )
     return summary
 
 
@@ -254,6 +274,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir", default=None,
         help="输出根目录（默认 report.OUTPUT_ROOT，即 CWD 下 output/）",
+    )
+    parser.add_argument(
+        "--ignore-covered", action="store_true",
+        help="忽略现有文章的 covered 判定（整站重写场景：占位/示例文不再"
+             "吞掉高价值选题，全部候选回吐为 gap）",
     )
     parser.add_argument(
         "--json", action="store_true", dest="as_json",
@@ -289,6 +314,7 @@ def main(argv=None) -> int:
         seed_source=args.seed_source, site_root=site_root, profile=args.profile,
         alphabet_soup=args.alphabet_soup,
         intent_templates=seed.INTENT_TEMPLATES if args.intent_templates else (),
+        ignore_covered=args.ignore_covered,
     )
     if args.as_json:
         summary = run_summary(args.shop, args.category, **run_kwargs)

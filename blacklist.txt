@@ -1,0 +1,18 @@
+# gap 选题噪音黑名单——每行一个词或短语（`#` 后为注释），小写归一。
+# 命中的 gap 候选降级为 blacklisted：不进选题清单（topics/gap 段），
+# 单独列在 gap.md 文末。与 .env / seeds.yaml 同一约定：找运行目录。
+# 匹配为原样词序的连续子序列 + 单复数容错（见 gap._blacklist_hit）。
+tattoo               # 纹身灵感类检索，与木质商品线无关
+osrs                 # RuneScape 游戏道具同名
+stl                  # 3D 打印图纸文件
+croydon              # 英国地名/同名酒吧干扰
+lyrics               # 歌词检索
+peanuts              # 史努比漫画授权套装
+hs code              # 海关编码，清关检索
+box cutter           # 美工刀，与礼盒无关
+a to z memorial      # 艺术品同名干扰
+to diamonds          # 骨灰做钻石服务，非木质商品线
+memory box dies      # 剪贴簿金属刀模
+memory box candle    # 蜡烛品牌同名
+memorial quotes      # 文案摘录类检索，无商品意图
+memorial sayings

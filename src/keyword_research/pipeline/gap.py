@@ -15,6 +15,9 @@ Estimated 级别的模糊匹配交给人工复核，不在本阶段装准确。
 """
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from . import topics
 
 # tokenize 从 textnorm 引入并保留在本模块命名空间：gap 的测试与调用方按
@@ -27,6 +30,57 @@ from .textnorm import tokenize
 COVERAGE_THRESHOLD = 0.6
 # 至少命中 2 个内容词：单词匹配（如 "compression"）太弱，不算覆盖。
 MIN_MATCHED_TOKENS = 2
+
+
+def load_blacklist(path: Path) -> set[str]:
+    """运行目录 blacklist.txt：每行一个词/短语，`#` 注释与空行忽略，小写归一。
+
+    与 .env / seeds.yaml 同一约定（配置找运行目录）。文件不存在返回空集——
+    黑名单是可选增强，不配置不报错。"""
+    if not path.is_file():
+        return set()
+    entries = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip().lower()
+        if entry:
+            entries.add(entry)
+    return entries
+
+
+def _raw_words(text: str) -> list[str]:
+    """黑名单匹配专用分词：只小写化 + 去标点，**不**去停用词/单字母。
+
+    与 tokenize 的口径刻意不同——「a to z memorial」「to diamonds」这类词条
+    去掉停用词后会塌缩成单个泛词（memorial/diamonds），把正常选题误杀。
+    黑名单按原样词序做连续子序列匹配。"""
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _plural_tol(word: str, base: str) -> bool:
+    """单复数容错：tattoo↔tattoos、box↔boxes、lyric↔lyrics。"""
+    return (word == base or word == base + "s" or word == base + "es"
+            or base == word + "s")
+
+
+def _blacklist_hit(text: str, blacklist: set[str]) -> str | None:
+    """命中返回黑名单里的词条目，未命中返回 None。
+
+    词条与候选词都按 _raw_words 切词，做连续子序列匹配 + 单复数容错：
+    entry "box cutter" 命中 "personalized box cutters"，entry "tattoo" 命中
+    "dog memorial tattoo"。"""
+    if not blacklist:
+        return None
+    words = _raw_words(text)
+    for entry in sorted(blacklist):
+        phrase = _raw_words(entry)
+        n = len(phrase)
+        if not n or n > len(words):
+            continue
+        for i in range(len(words) - n + 1):
+            window = words[i:i + n]
+            if all(_plural_tol(w, b) for w, b in zip(window, phrase)):
+                return entry
+    return None
 
 
 def coverage(cand_tokens: set[str], article_tokens: set[str]) -> float:
@@ -56,12 +110,23 @@ def suggest_collection(candidate: dict) -> str:
 
 
 def analyze(candidates: list[dict], articles: list[dict],
-            onpage: list[dict] | None = None) -> dict:
+            onpage: list[dict] | None = None,
+            ignore_covered: bool = False,
+            blacklist: set[str] | None = None) -> dict:
     """给每个候选词就地标注 content_status，并返回汇总统计。
 
     covered/gap 只与正式文章（articles，src/content）比对；onpage（工具页
     文案）只作提示：gap 词被工具页覆盖时标 onpage_mentioned=<doc id>，
     不改 content_status（见模块 docstring 判定语义）。
+
+    ignore_covered=True（整站重写场景，--ignore-covered）：现有文章全部视为
+    待重写，不做 covered 比对——占位/示例文的泛词标题会把高价值选题误判成
+    covered（burlnest 实测：under 100 / with photo 等钱袋子词被 11 篇占位文
+    承接），重写时这些词必须全部回吐为选题。
+
+    blacklist（运行目录 blacklist.txt）：gap 路径上命中噪音词条的候选降级为
+    content_status="blacklisted"——不进选题清单（topics/gap 段），单独列在
+    报告文末。只作用于 gap 路径：本就 covered 的词保持 covered 不动。
 
     articles 为空时返回空统计、不标注——没有正式文章可比时全量 gap 是同义
     反复（工具页不参与判定，自然也不激活），调用方（cli）据此跳过 gap.md。"""
@@ -83,7 +148,7 @@ def analyze(candidates: list[dict], articles: list[dict],
     article_tokens = [(doc, tokens_of(doc)) for doc in articles]
     onpage_tokens = [(doc, tokens_of(doc)) for doc in (onpage or [])]
 
-    covered = gap_count = 0
+    covered = gap_count = blacklisted = 0
     for cand in candidates:
         cand_tokens = tokenize(cand["text"])
         # 单内容词候选（如步骤标题「Download」）永远凑不满 MIN_MATCHED_TOKENS 个
@@ -92,33 +157,42 @@ def analyze(candidates: list[dict], articles: list[dict],
         # 候选词本身仍留在 candidates.json 可追溯。
         if len(cand_tokens) < MIN_MATCHED_TOKENS:
             continue
-        best_id, best_tokens, best_cov = None, set(), 0.0
-        for doc, tokens in article_tokens:
-            cov = coverage(cand_tokens, tokens)
-            if cov > best_cov:
-                best_id, best_tokens, best_cov = doc["id"], tokens, cov
-        matched = len(cand_tokens & best_tokens)
-        if best_cov >= COVERAGE_THRESHOLD and matched >= MIN_MATCHED_TOKENS:
-            cand["content_status"] = "covered"
-            cand["covered_by"] = best_id
-            covered += 1
-        else:
-            cand["content_status"] = "gap"
-            cand["suggested_collection"] = suggest_collection(cand)
-            gap_count += 1
-            # 工具页提示（不影响判定，判定语义见模块 docstring）：同一套阈值
-            # 下工具页文案是否已提及该问题，写稿前作参考。
-            hint_id, hint_cov = None, 0.0
-            for doc, tokens in onpage_tokens:
+        if not ignore_covered:
+            best_id, best_tokens, best_cov = None, set(), 0.0
+            for doc, tokens in article_tokens:
                 cov = coverage(cand_tokens, tokens)
-                if (cov >= COVERAGE_THRESHOLD and cov > hint_cov
-                        and len(cand_tokens & tokens) >= MIN_MATCHED_TOKENS):
-                    hint_id, hint_cov = doc["id"], cov
-            if hint_id:
-                cand["onpage_mentioned"] = hint_id
+                if cov > best_cov:
+                    best_id, best_tokens, best_cov = doc["id"], tokens, cov
+            matched = len(cand_tokens & best_tokens)
+            if best_cov >= COVERAGE_THRESHOLD and matched >= MIN_MATCHED_TOKENS:
+                cand["content_status"] = "covered"
+                cand["covered_by"] = best_id
+                covered += 1
+                continue
+        # gap 路径（ignore_covered 时全部候选走这里）
+        hit = _blacklist_hit(cand["text"], blacklist or set())
+        if hit:
+            cand["content_status"] = "blacklisted"
+            cand["blacklist_entry"] = hit  # 命中的词条目，报告展示
+            blacklisted += 1
+            continue
+        cand["content_status"] = "gap"
+        cand["suggested_collection"] = suggest_collection(cand)
+        gap_count += 1
+        # 工具页提示（不影响判定，判定语义见模块 docstring）：同一套阈值
+        # 下工具页文案是否已提及该问题，写稿前作参考。
+        hint_id, hint_cov = None, 0.0
+        for doc, tokens in onpage_tokens:
+            cov = coverage(cand_tokens, tokens)
+            if (cov >= COVERAGE_THRESHOLD and cov > hint_cov
+                    and len(cand_tokens & tokens) >= MIN_MATCHED_TOKENS):
+                hint_id, hint_cov = doc["id"], cov
+        if hint_id:
+            cand["onpage_mentioned"] = hint_id
 
-    # 语义主题：只对 gap 词聚合（covered 已有归宿，不需要选题分组）。给每个
-    # gap 词标 topic，报告按主题出选题清单——144 个平铺词读不下去。
+    # 语义主题：只对 gap 词聚合（covered 已有归宿，blacklisted 是噪音，都不需要
+    # 选题分组）。给每个 gap 词标 topic，报告按主题出选题清单——144 个平铺词
+    # 读不下去。
     gap_words = [c for c in candidates if c.get("content_status") == "gap"]
     topic_groups = topics.group_topics([c["text"] for c in gap_words])
     member_topic = {}
@@ -130,6 +204,7 @@ def analyze(candidates: list[dict], articles: list[dict],
 
     return {"articles": len(articles), "onpage": len(onpage or []),
             "covered": covered, "gap": gap_count,
+            "blacklisted": blacklisted, "ignore_covered": ignore_covered,
             "active": True, "topics": topic_groups}
 
 
@@ -146,8 +221,17 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
             "仅作提示，不计入 covered）"
         )
     lines += [
-        f"- covered（正式文章已承接）：{stats['covered']}",
+        ("- covered（--ignore-covered 已忽略现有文章，全部回吐为选题）：0"
+         if stats.get("ignore_covered")
+         else f"- covered（正式文章已承接）：{stats['covered']}"),
         f"- gap（没人写，选题候选）：{stats['gap']}",
+    ]
+    if stats.get("blacklisted"):
+        lines.append(
+            f"- 已按 blacklist.txt 剔除的噪音词：{stats['blacklisted']} 个"
+            "（降级为 blacklisted，列于文末，不进选题清单）"
+        )
+    lines += [
         f"- 语义主题：{len(stats.get('topics', []))} 个",
         "",
         "> covered 只比对正式文章（src/content）；工具页文案仅作提示"
@@ -185,6 +269,17 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
         lines.append("")
         for cand in group:
             lines.append(f"- {_gap_line(cand)}")
+        lines.append("")
+
+    noise = [c for c in candidates
+             if c.get("content_status") == "blacklisted"]
+    if noise:
+        lines.append(f"## 已剔除噪音词（blacklist.txt，{len(noise)}）")
+        lines.append("")
+        for cand in noise:
+            lines.append(
+                f"- {cand['text']}（命中 `{cand['blacklist_entry']}`）"
+            )
         lines.append("")
 
     covered = [c for c in candidates if c.get("content_status") == "covered"]

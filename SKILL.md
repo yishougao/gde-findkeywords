@@ -34,12 +34,19 @@ metadata:
 keyword-research --category <输出名> --seed-source site-pages \
   --site-root <站点仓库根> --json
 
+# 整站重写场景（站上还是占位/示例文）：--ignore-covered 让现有文章不再
+# 吞掉高价值选题，全部候选回吐为 gap
+keyword-research --category <输出名> --seed-source site-pages \
+  --site-root <站点仓库根> --ignore-covered --json
+
 # 抓取数据品类
 keyword-research --category <品类名> --shop <店铺名> --json
 ```
 
 `--site-root` 指向目标站点仓库（含 `src/content/`、`src/pages/` 的那个根）；
 `--category` 只是输出子目录名，起个能认出来的即可。
+运行目录若有 `blacklist.txt`（每行一个词/短语，`#` 注释），gap 命中噪音的
+候选自动降级为 blacklisted——不进选题清单，单独列在 gap.md 文末。
 
 ## Headless 契约（服务器/cron 场景）
 
@@ -87,6 +94,11 @@ MOFU 2 / 无标签 1；分母按前 5 竞品域名逐个加权——弱竞品社
 高权重工具巨头（canva/adobe/remove.bg 等）2 降分，中性 1。**关键输入是
 Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比的假数字。
 
+- **搜索语言词按词面补标意图**：manual_seed 与 Autocomplete 扩展词没有
+  modifier 信号、profile 又标不上时，`classify.SURFACE_RULES` 按词面追加
+  （best/vs/price/amazon/etsy → BOFU；ideas/guide/diy → MOFU），只补缺不
+  重复。站内操作文案不套用该规则。
+
 - 分数**只在同一次运行内可比**：不同轮次 SERP 竞争格局不同，跨运行排名无意义。
 - `NOT_SCORED` 占比高 = 本轮 Firecrawl 降级严重，先解决数据源再谈优先级。
 - 拿不到 Measured 的词不等于不能写，只是「竞争维度未知」——选题时按主题大小
@@ -118,6 +130,15 @@ Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比�
   误杀）；工具页只作提示，gap 词带「工具页已提及」标注。
   **选题前扫一眼**——匹配是词集重叠的规则式
   （去停用词、覆盖率 0.6、至少 2 个内容词），Estimated 级判断，可能有误判。
+- **占位/示例文在站上时必须带 `--ignore-covered`**：占位文的泛词标题会把
+  高价值钱袋子词误判成 covered（burlnest 实测：`wooden gift box under 100`、
+  `pet urn with photo` 等被 11 篇占位文承接），重写场景下这些词必须全部
+  回吐为选题。真文章在站上时不要加——covered 是省流的「已写过」清单。
+- **`blacklist.txt`（运行目录）管噪音词**：Autocomplete 联想会扩出跨行业
+  同名词（tattoo/stl/lyrics/osrs/美工刀……），分数再高也没法挂联盟链接。
+  命中黑名单的 gap 候选降级为 `blacklisted`，不进选题清单，报告文末列出
+  命中的词条目；covered 路径不受影响。噪音词是发现一个补一个——新词库跑出
+  新噪声就往里加一行。
 - 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，
   按目标项目实际的目录结构映射，不要硬套。
 - 主题标签是**词频 × IDF** 挑出来的代表词，不是语义摘要——读不懂就点开看

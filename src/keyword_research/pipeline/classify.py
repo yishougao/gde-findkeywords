@@ -30,6 +30,25 @@ GEO_QUESTION_STARTS = [
     "how much", "should i", "what happens", "when to",
 ]
 
+# 搜索语言词的词面补标（manual_seed + is_expansion 专用）。Autocomplete 联想词
+# 没有 modifier 信号、人工种子又多是光杆名词短语，profile 信号（站内操作词
+# 为主）对它们几乎全部失灵——burlnest 实测 162 个扩展词 0 标签，机会分的
+# 意图维度整轮失效（intent_value 恒为 1）。这里按词面规则补标，只在对应维度
+# 尚未被 profile 标上时追加，不改任何已有判定。
+SURFACE_RULES = {
+    "BOFU": ["best", "vs", "price", "cheap", "buy", "sale", "discount",
+             "amazon", "etsy", "ebay", "walmart"],
+    "MOFU": ["ideas", "inspiration", "guide", "diy", "how to", "quotes",
+             "sayings", "meaning", "examples"],
+}
+
+
+def _is_search_language(candidate: dict) -> bool:
+    """人工种子与 Autocomplete 扩展词都是搜索语言（区别于站内操作文案）。"""
+    return bool(candidate.get("is_expansion")) or (
+        candidate.get("source_dimension") == "manual_seed"
+    )
+
 
 def classify_candidate(candidate: dict, profile: str = "b2b") -> dict:
     signals = PROFILES[profile]
@@ -39,6 +58,10 @@ def classify_candidate(candidate: dict, profile: str = "b2b") -> dict:
         intent_tags.append("BOFU")
     if any(sig in text for sig in signals["mofu"]):
         intent_tags.append("MOFU")
+    if _is_search_language(candidate):
+        for tag, rules in SURFACE_RULES.items():
+            if tag not in intent_tags and any(sig in text for sig in rules):
+                intent_tags.append(tag)
     geo_friendly = text.strip().endswith("?") or any(
         text.startswith(s) for s in GEO_QUESTION_STARTS
     )
