@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from .connectors import suggest
+from .connectors import serp_searxng, suggest
 from .pipeline import classify, cluster, gap, opportunity, report, score, seed, site_seeds
 
 CALL_SLEEP_SECONDS = 1.5
@@ -107,8 +107,10 @@ def run(
 
     run_state = {
         "firecrawl_degraded": False,
-        # Serper 优先（付费，.env 配置），未配置时 score 自动走 Firecrawl keyless
+        # Serper 优先（付费，.env 配置），未配置时按 searxng → firecrawl 回退
         "serper_key": os.environ.get("SERPER_API_KEY") or None,
+        # 免费自托管回退链：SEARXNG_URL 配置了就进链（Serper 额度耗尽后接手）
+        "searxng": serp_searxng.is_configured(),
         "openpagerank_key": os.environ.get("OPENPAGERANK_API_KEY") or None,
         "transient_streak": 0,
         "empty_streak": 0,

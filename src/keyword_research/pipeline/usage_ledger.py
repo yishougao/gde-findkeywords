@@ -15,6 +15,7 @@ KNOWN_FREE_LIMITS = {
     "openpagerank": None,
     "suggest": None,
     "pageviews": None,
+    "searxng": None,     # 自托管无限额（自己的 VPS），记账只为用量可视
 }
 WARNING_THRESHOLD = 0.8
 

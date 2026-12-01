@@ -60,6 +60,18 @@ def _base_url() -> str:
     return raw
 
 
+def is_configured() -> bool:
+    """env 是否配了可用的 SEARXNG_URL（scheme 校验与 search 同路径）。
+
+    供 score/cli 在运行开始时决定是否把 SearXNG 放进 SERP 回退链——
+    只判断配置存在，实例是否真的活着由 search() 的运行时状态兜底。"""
+    try:
+        _base_url()
+        return True
+    except SearXNGNotConfigured:
+        return False
+
+
 def build_query(query: str, base: str | None = None, language: str = "",
                 categories: str = "") -> str:
     """构造 /search?...&format=json 请求 URL。"""

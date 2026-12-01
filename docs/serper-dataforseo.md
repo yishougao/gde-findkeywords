@@ -19,7 +19,7 @@
 | 数据源 | 类型 | 拿什么 | 额度/成本 | 现状 |
 |---|---|---|---|---|
 | Google/Bing/DDG Autocomplete | **免费 keyless** | 扩词联想（长尾问法） | 无限（带缓存+限速） | ✅ 已接入（三源合并） |
-| SearXNG 自托管 | **免费自托管** | SERP 有机结果（竞品域名采样） | 无限（自己的 VPS） | ✅ 连接器已建，**未接入 score** |
+| SearXNG 自托管 | **免费自托管** | SERP 有机结果（竞品域名采样） | 无限（自己的 VPS） | ✅ 已接入 score（**回退链第 2 级**：Serper 额度耗尽后接手） |
 | Firecrawl | 免费 keyless | SERP 竞品域名 | ~1000 credits/月 | ✅ 已接入，**实测 3 次空结果即熔断** |
 | Open PageRank | 免费 key（注册） | 域名权威度 | 免费额度 | ✅ 已接入 |
 | Wikipedia Pageviews | **免费 keyless** | 品类关注度 | 无限 | ✅ 已接入 |
@@ -37,7 +37,7 @@
 ### 选型结论
 
 1. **先 Serper**：2,500 免费额度 + SERP 数据，能解 Firecrawl 熔断问题
-2. **SearXNG 仍要接入**（已建连接器，免费无限额，Serper 额度用完后它是主力）
+2. **SearXNG 已接入**（`SEARXNG_URL` 配置后进回退链：Serper 额度耗尽 → SearXNG 接手 → 实例不可达再退 Firecrawl）
 3. **DataForSEO 缓上**：等有"精准搜索量"需求（如选题要按 Volume 排序）再注册付费
 
 ## 3. 拿到 Key 后怎么填

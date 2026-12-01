@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..connectors import openpagerank, pageviews, serper, wiki_search
+from ..connectors import openpagerank, pageviews, serper, serp_searxng, wiki_search
 from ..connectors._errors import QuotaExceededError, TransientError, firecrawl_search
 from . import usage_ledger
 from .textnorm import tokenize
@@ -76,19 +76,36 @@ TRANSIENT_STREAK_LIMIT = 3
 EMPTY_STREAK_LIMIT = 3
 
 
+def _serp_source(run_state: dict) -> str:
+    """当前 SERP 源：serper（有 key）→ searxng（免费自托管，配置了就进链）
+    → firecrawl（keyless 最后一级）。
+
+    源切换（Serper 额度耗尽 / SearXNG 实例不可达）后以 run_state["serp_source"]
+    为准；未切换过则按运行配置推导——直接构造 run_state 的测试不写该字段也能用。"""
+    if run_state.get("serp_source"):
+        return run_state["serp_source"]
+    if run_state.get("serper_key"):
+        return "serper"
+    if run_state.get("searxng"):
+        return "searxng"
+    return "firecrawl"
+
+
 def score_candidate(candidate: dict, run_state: dict) -> dict:
     """`run_state` 在整个运行期间跨候选词共享：
-    {"firecrawl_degraded": bool, "serper_key": str | None,
+    {"firecrawl_degraded": bool, "serper_key": str | None, "searxng": bool,
      "openpagerank_key": str | None, "transient_streak": int,
      "empty_streak": int, "degrade_reason": str | None}
 
-    SERP 源选择：`serper_key` 非空走 Serper（付费，.env 的 SERPER_API_KEY），
-    否则走 Firecrawl keyless。两条路径抛同款异常（QuotaExceeded/Transient）、
-    写同一个信号槽位语义（signals["serper"] / signals["firecrawl"]，下游读取
-    用 report._serp_signal 的回退序），熔断与降级逻辑完全共用。
+    SERP 源选择（见 _serp_source）：Serper key → SearXNG → Firecrawl。两条路径
+    抛同款异常（QuotaExceeded/Transient）、写同一个信号槽位语义
+    （signals["serper"/"searxng"/"firecrawl"]，下游读取用 report._serp_signal
+    的回退序），熔断与降级逻辑共用。降级级联：Serper 额度耗尽且配置了
+    SearXNG → 切 SearXNG 打余下的词（不熔断整轮）；SearXNG 实例不可达/持续
+    空响应 → 切 Firecrawl；Firecrawl 是最后一级，失败才熔断整轮。
     """
     signals: dict = {}
-    signal_key = "serper" if run_state.get("serper_key") else "firecrawl"
+    signal_key = _serp_source(run_state)
 
     if run_state["firecrawl_degraded"]:
         signals[signal_key] = {"status": "skipped_degraded"}
@@ -105,6 +122,25 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
                 {"data": result.get("organic") or []}
             )
             source = "serper.dev Google SERP"
+        elif signal_key == "searxng":
+            # search() 不抛网络异常（状态写在返回值里），失败在这里切源：
+            # 实例没配/不可达 → 余下的词走 Firecrawl，当前词如实标失败。
+            result = serp_searxng.search(candidate["text"])
+            if result.get("configured") is False or result.get("status") != 200:
+                run_state["serp_source"] = "firecrawl"
+                run_state["transient_streak"] = 0
+                signals[signal_key] = {
+                    "status": "transient_failure_after_retry",
+                    "source": "self-hosted SearXNG",
+                    "error": result.get("error"),
+                }
+                candidate["difficulty_label"] = "Estimated"
+                candidate["signals"] = signals
+                return candidate
+            domains = extract_competitor_domains(
+                {"data": result.get("results") or []}
+            )
+            source = "self-hosted SearXNG"
         else:
             result = firecrawl_search(candidate["text"], limit=5)
             domains = extract_competitor_domains(result)
@@ -133,8 +169,14 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
         else:
             run_state["empty_streak"] = run_state.get("empty_streak", 0) + 1
             if run_state["empty_streak"] >= EMPTY_STREAK_LIMIT:
-                run_state["firecrawl_degraded"] = True
-                run_state["degrade_reason"] = "empty_streak"
+                if signal_key == "searxng":
+                    # 自托管实例持续 200-空（多半是引擎被墙/配置坏）→ 切
+                    # Firecrawl 打余下的词，不熔断整轮（Firecrawl 还能用）
+                    run_state["serp_source"] = "firecrawl"
+                    run_state["empty_streak"] = 0
+                else:
+                    run_state["firecrawl_degraded"] = True
+                    run_state["degrade_reason"] = "empty_streak"
 
         if domains and run_state["openpagerank_key"]:
             opr = openpagerank.query(domains, run_state["openpagerank_key"])
@@ -146,8 +188,14 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
                 "results": opr.get("results", []),
             }
     except QuotaExceededError:
-        run_state["firecrawl_degraded"] = True
-        run_state["degrade_reason"] = "quota_exceeded"
+        if signal_key == "serper" and run_state.get("searxng"):
+            # Serper 免费 2500 次用尽 → 免费无限的 SearXNG 接手余下候选词。
+            # 当词已查失败，如实标 quota_exceeded → Estimated（不重试，
+            # 避免 except 分支里的重入把信号槽位写乱）。
+            run_state["serp_source"] = "searxng"
+        else:
+            run_state["firecrawl_degraded"] = True
+            run_state["degrade_reason"] = "quota_exceeded"
         signals[signal_key] = {"status": "quota_exceeded"}
         difficulty_label = "Estimated"
     except TransientError:

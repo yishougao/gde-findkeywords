@@ -37,3 +37,11 @@ def _no_paid_serp_key(monkeypatch):
     `os.environ.get(...) or None` 得到 None → 走 Firecrawl（测试已 mock）。
     需要验证 Serper 路径的测试自己 setenv 覆盖。"""
     monkeypatch.setenv("SERPER_API_KEY", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_searxng_url(monkeypatch):
+    """SEARXNG_URL 同样强制置空：cli.main 的 load_env_file 会从 .env 注入，
+    置空让 is_configured() 得到 False → 走测试已 mock 的 Firecrawl 路径，
+    绝不直连自托管实例。需要验证 SearXNG 路径的测试自己 setenv 覆盖。"""
+    monkeypatch.setenv("SEARXNG_URL", "")

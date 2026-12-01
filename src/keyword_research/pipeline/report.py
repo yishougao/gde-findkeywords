@@ -47,11 +47,12 @@ def _opportunity_fragment(cand: dict) -> str:
 def _serp_signal(cand: dict) -> dict:
     """读候选词的 SERP 竞品信号槽位。
 
-    score 按运行时配置写入 signals["serper"]（有 SERPER_API_KEY）或
-    signals["firecrawl"]（keyless 回退）——渲染层不关心本次用的哪个源，
-    统一按这个回退序取。"""
+    score 按运行时配置写入 signals["serper"]（有 SERPER_API_KEY）、
+    signals["searxng"]（SEARXNG_URL 配置）或 signals["firecrawl"]
+    （keyless 最后一级）——渲染层不关心本次用的哪个源，统一按这个回退序取。"""
     signals = cand.get("signals") or {}
-    return signals.get("serper") or signals.get("firecrawl") or {}
+    return (signals.get("serper") or signals.get("searxng")
+            or signals.get("firecrawl") or {})
 
 
 def render_competitor_signals_md(category: str, candidates: list[dict], category_context: dict) -> str:
@@ -69,13 +70,13 @@ def render_competitor_signals_md(category: str, candidates: list[dict], category
     }
     if "ok" not in firecrawl_statuses and firecrawl_statuses & {"quota_exceeded", "skipped_degraded"}:
         lines.append(
-            "_SERP search (Firecrawl/Serper) was unavailable for this entire run "
+            "_SERP search (Firecrawl/Serper/SearXNG) was unavailable for this entire run "
             "(quota exhausted) — no competitor domains were collected. "
             "All candidates in this run are labeled Estimated._"
         )
     elif "ok" not in firecrawl_statuses and firecrawl_statuses & {"transient_failure_after_retry"}:
         lines.append(
-            "_SERP search (Firecrawl/Serper) failed for every candidate in this run "
+            "_SERP search (Firecrawl/Serper/SearXNG) failed for every candidate in this run "
             "(transient errors after retry) — no competitor domains were "
             "collected._"
         )
