@@ -72,8 +72,9 @@ def test_single_content_token_candidate_not_annotated():
     assert candidates[1]["content_status"] == "gap"
 
 
-def test_onpage_doc_marks_faq_covered():
-    # 页面上已回答的 FAQ 不能再标 gap 推荐去写新文章（bg-remover 实测误判）
+def test_onpage_doc_does_not_cover_but_leaves_hint():
+    # 判定语义（2026-12 决策）：工具页 FAQ 不算「已有博客承接」——高价值选题
+    # 不再被工具页文案误杀进 covered；但提示保留（onpage_mentioned）。
     candidates = [_cand("Is this background remover really free?")]
     onpage = [{
         "id": "faq:home", "title": "Is this background remover really free?",
@@ -81,21 +82,24 @@ def test_onpage_doc_marks_faq_covered():
     }]
     stats = gap.analyze(candidates, [_article()], onpage=onpage)
 
-    assert candidates[0]["content_status"] == "covered"
-    assert candidates[0]["covered_by"] == "faq:home"
+    assert candidates[0]["content_status"] == "gap"
+    assert candidates[0]["onpage_mentioned"] == "faq:home"
+    assert "covered_by" not in candidates[0]
     assert stats["onpage"] == 1
+    assert stats["gap"] == 1
 
 
-def test_onpage_only_site_still_active():
-    # 没有博客文章但有工具页文案：覆盖比对依然有意义，不再整轮 inactive
+def test_onpage_only_site_inactive():
+    # 没有正式文章（src/content）可比：gap 判定不激活——工具页不参与判定，
+    # 全量 gap 是同义反复（调用方据此跳过 gap.md）。
     candidates = [_cand("anything odd")]
     onpage = [{
         "id": "page_title:home", "title": "Instant white background",
         "excerpt": "", "category": "", "tags": [], "keywords": [],
     }]
     stats = gap.analyze(candidates, [], onpage=onpage)
-    assert stats["active"] is True
-    assert stats["articles"] == 0
+    assert stats["active"] is False
+    assert "content_status" not in candidates[0]
 
 
 def test_suggest_collection_rules():
@@ -133,6 +137,25 @@ def test_render_gap_md_groups_gaps_by_collection():
     assert "gap → reviews（1）" in md
     assert "covered（1）" in md
     assert "how-to-white-background" in md
+
+
+def test_render_gap_md_shows_onpage_hint():
+    candidates = [
+        _cand("is this background remover really free", content_status="gap",
+              suggested_collection="research", onpage_mentioned="faq:home",
+              intent_tags=[], geo_friendly=False, difficulty_label="Estimated"),
+        _cand("plain gap word", content_status="gap",
+              suggested_collection="research", intent_tags=[],
+              geo_friendly=False, difficulty_label="Estimated"),
+    ]
+    stats = {"articles": 5, "onpage": 3, "covered": 0, "gap": 2,
+             "active": True}
+
+    md = gap.render_gap_md("shedbg", candidates, stats)
+
+    assert "工具页已提及 `faq:home`" in md
+    assert md.count("工具页已提及") == 1  # 没提示的词不显示
+    assert "仅作提示，不计入 covered" in md
 
 
 def test_report_writes_gap_md_only_when_active(tmp_path):

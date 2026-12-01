@@ -87,6 +87,10 @@ def run(
 
     print(f"[seed] {len(candidates)} base candidates generated", file=sys.stderr)
 
+    # 人工扩词种子（seeds.yaml）：并入候选池（同词以手动身份为准），同时是
+    # 扩词查询的唯一来源——未配置的品类一个查询都不发（见 seed.load_manual_seeds）。
+    candidates = seed.add_manual_seeds(candidates, category)
+
     def suggest_fn(query: str):
         time.sleep(sleep_seconds)
         return suggest.suggest(query)

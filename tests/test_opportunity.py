@@ -63,3 +63,52 @@ def test_untagged_measured_gets_conservative_score():
     opportunity.score_opportunity(cand)
     assert cand["intent_value"] == 1
     assert cand["opportunity"] == 0.5
+
+
+# ── 加权分母：弱竞品蓝海提分 / 工具巨头降分（2026-12 优化）──────────
+
+
+def _cand_domains(domain_list, tags=("BOFU",)):
+    return {
+        "text": "x", "intent_tags": list(tags), "difficulty_label": "Measured",
+        "signals": {"serper": {
+            "competitor_domain_count": len(domain_list),
+            "competitor_domains": domain_list,
+        }},
+    }
+
+
+def test_weighted_denominator_orders_weak_over_neutral_over_giant():
+    weak = _cand_domains(["reddit.com", "quora.com", "facebook.com",
+                          "pinterest.com", "forums.example.com"])
+    neutral = _cand_domains(["a.com", "b.com", "c.com", "d.com", "e.com"])
+    giant = _cand_domains(["canva.com", "adobe.com", "remove.bg",
+                           "photoroom.com", "www.canva.com"])
+    opportunity.score_all([weak, neutral, giant])
+
+    # 前 5 全是 UGC → 提分；全巨头 → 降分；中性居中（蓝海词排最前）
+    assert weak["opportunity"] > neutral["opportunity"] > giant["opportunity"]
+    # 3/(1+2.5)=0.86 > 3/(1+5)=0.5 > 3/(1+10)=0.27
+    assert (weak["opportunity"], neutral["opportunity"], giant["opportunity"]) == \
+        (0.86, 0.5, 0.27)
+    assert weak["opportunity_detail"] == {
+        "effective_competitors": 2.5, "weak": 5, "giant": 0}
+    assert giant["opportunity_detail"]["giant"] == 5
+
+
+def test_competitor_weight_matching_rules():
+    # www 前缀剥离、子域后缀匹配、forums. 前缀匹配、中性回退
+    assert opportunity.competitor_weight("www.reddit.com") == 0.5
+    assert opportunity.competitor_weight("old.reddit.com") == 0.5
+    assert opportunity.competitor_weight("blog.adobe.com") == 2.0
+    assert opportunity.competitor_weight("forums.photography.com") == 0.5
+    assert opportunity.competitor_weight("nytimes.com") == 1.0
+
+
+def test_count_only_signal_falls_back_to_neutral_weights():
+    # 信号只有 count 没有域名列表（旧数据/简化构造）：按中性权重折算，
+    # 退化为旧公式 3/(1+3)，不虚构区分度
+    cand = _cand(["BOFU"], "Measured", domains=3)
+    opportunity.score_opportunity(cand)
+    assert cand["opportunity"] == 0.75
+    assert "opportunity_detail" not in cand

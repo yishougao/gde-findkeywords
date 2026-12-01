@@ -2,7 +2,9 @@
 keywords from real scraped product data.
 
 不得以泛搜索发现的热门词作为种子词的唯一来源（spec Requirement 1）——所有候选
-词都必须能追溯到 detail/{category}-detail.json 里的具体规格值。
+词都必须能追溯到 detail/{category}-detail.json 里的具体规格值。扩词查询同理：
+唯一来源是运行目录的人工词表 seeds.yaml（见 load_manual_seeds），站内文案与
+候选池一律不发查询。
 """
 from __future__ import annotations
 
@@ -79,6 +81,17 @@ NEGATIVE_PATTERNS = (
     r"\bnoodles\b", r"\bsalon\b", r"\bllc\b", r"\bcooking\b",
 )
 _NEGATIVE_RE = re.compile("|".join(NEGATIVE_PATTERNS), re.IGNORECASE)
+
+
+# ── 人工扩词种子（seeds.yaml）────────────────────────────────────────
+# 扩词查询的唯一来源：站内文案（faq/step_title/page_description/llms_page/
+# page_title/use_case）不是搜索语言，实测整批跑偏（详见下方质量闸注释）。
+# 文件在运行 CWD（与 .env、output/ 同一约定），按品类 keyed；未配置的品类
+# 不发任何扩词查询（宁缺毋滥，不回退候选池——用户 2026-12 决策）。
+SEEDS_FILE = "seeds.yaml"
+# 手动种子在候选池的权重：与站点 page_title 同级（site_seeds.WEIGHTS），
+# 排序/截断（MAX_CANDIDATES）时保证不被站内低权重文案挤掉。
+MANUAL_SEED_WEIGHT = 10
 
 
 class SeedDataMissingError(Exception):
@@ -171,6 +184,64 @@ def generate_seed_candidates(
     return ordered[:max_candidates]
 
 
+def load_manual_seeds(category: str, path: Path | None = None) -> list[str]:
+    """读 seeds.yaml 里指定品类的人工短种子词（每词 2-3 个单词的搜索语言）。
+
+    文件缺失或品类未配置 → 空列表（调用方据此零扩词，不回退候选池）。
+    零依赖最小解析器：只支持「顶层 `品类:` + 缩进 `- 词`」两级结构——本项目
+    运行时零第三方依赖（pyproject dependencies=[]），不引入 PyYAML。注释、
+    空行、其他品类的词表忽略；结构超出子集的行静默跳过，解析失败表现为
+    种子变少而不是崩溃（与 site_seeds 的解析策略一致）。"""
+    file = path if path is not None else Path.cwd() / SEEDS_FILE
+    if not file.exists():
+        return []
+    seeds: list[str] = []
+    current: str | None = None
+    for raw in file.read_text(encoding="utf-8").splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw[0].isspace():
+            # 顶层行：品类键；不是合法键（不以 : 结尾）则清空 current，
+            # 后续缩进行全部忽略，避免把无法识别的结构当词表收进来。
+            stripped = raw.strip()
+            current = stripped[:-1] if stripped.endswith(":") else None
+            continue
+        if current == category and raw.strip().startswith("- "):
+            word = raw.strip()[2:].strip().strip("'\"")
+            if word:
+                seeds.append(word)
+    return seeds
+
+
+def add_manual_seeds(candidates: list[dict], category: str,
+                     path: Path | None = None) -> list[dict]:
+    """把 seeds.yaml 的人工种子并入候选池（就地修改并返回）。
+
+    同文本以 manual_seed 身份为准：expand_with_suggestions 只对手动种子发
+    查询，站内页已有同词时必须换成手动身份，该词才成为查询源；文本去重后
+    仍是同一条候选，不产生重复。"""
+    for word in load_manual_seeds(category, path=path):
+        key = word.lower()
+        existing = next(
+            (c for c in candidates if c["text"].lower() == key), None
+        )
+        if existing is not None:
+            if existing.get("source_dimension") == "manual_seed":
+                continue
+            candidates.remove(existing)
+        candidates.append({
+            "text": word,
+            "category": category,
+            "source_dimension": "manual_seed",
+            "source_value": word,
+            "occurrence_count": MANUAL_SEED_WEIGHT,
+            "modifier": None,
+            "is_expansion": False,
+            "source_file": SEEDS_FILE,
+        })
+    return candidates
+
+
 def clean_suggestion(text: str, seed_tokens: set[str]) -> str | None:
     """扩词结果清洗闸：返回可用文本，丢弃返回 None。
 
@@ -222,25 +293,32 @@ def expand_with_suggestions(
     笛卡尔积总量单次运行不超过 200 条），优先保留高频组合，同一策略见
     generate_seed_candidates。
 
-    质量闸（MAX_SEED_QUERY_WORDS / clean_suggestion）：长句种子不发查询但
-    保留为候选词；扩词结果过四道清洗，噪声不进池。
+    质量闸与查询源锁死（2026-12 决策）：
+    - 查询只发给 seeds.yaml 并入的手动种子（source_dimension=manual_seed 且
+      非扩词产物）——站内文案/候选池一律不查，停止烧额度扩垃圾词；未配置
+      seeds.yaml 的品类 queries 为空，一个网络调用都不发。
+    - 手动词超过 MAX_SEED_QUERY_WORDS / 单内容词也不发查询（词表贴了整句
+      或单词的防御闸），种子仍保留在候选池。
+    - 扩词结果过四道清洗（clean_suggestion），噪声不进池。
     """
     expanded = list(candidates)
     seen = {c["text"].lower() for c in candidates}
 
-    # 查询清单：(查询文本, 父候选)。默认只有基础查询（与旧版顺序一致）。
+    # 查询清单：(查询文本, 父候选)。只有人工种子发查询——站内操作指引
+    # （「Download the JPEG」「Drop the photo」）、页面描述、FAQ 都不是搜索
+    # 语言，Autocomplete 补全的必然是无关词（bg-remover 实测：19 条 step_title
+    # 扩词全是弱词，6 条混进 gap 选题）。种子本身仍保留为可追溯候选词。
     queries: list[tuple[str, dict]] = []
-    for idx, parent in enumerate(candidates):
+    manual_seeds = [
+        c for c in candidates
+        if c.get("source_dimension") == "manual_seed"
+        and not c.get("is_expansion")
+    ]
+    for idx, parent in enumerate(manual_seeds):
         if len(parent["text"].split()) > MAX_SEED_QUERY_WORDS:
-            continue  # 长句种子：不扩词，仍保留为候选词（见常量注释）
+            continue  # 超长人工词不发查询，仍保留为候选词（长句不扩）
         if len(tokenize(parent["text"])) < MIN_EXPAND_CONTENT_TOKENS:
             continue  # 单内容词种子：联想必然跑偏，见 MIN_EXPAND_CONTENT_TOKENS
-        # 步骤标题种子不扩词：站内操作指引（「Download the JPEG」「Drop the photo」）
-        # 不是搜索语言，Autocomplete 补全的必然是无关词——bg-remover 实测 19 条
-        # step_title 扩词全是弱词（download jpeg viewer、drop a photo on iphone…），
-        # 其中 6 条混进 gap 选题。种子本身仍保留为可追溯候选词。
-        if parent.get("source_dimension") == "step_title":
-            continue
         queries.append((parent["text"], parent))
         if idx >= variant_top_n:
             continue

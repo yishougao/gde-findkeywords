@@ -1,4 +1,5 @@
-"""扩词质量闸：长句种子不发查询 + 扩词结果四道清洗（bg-remover 实测回归）。
+"""扩词质量闸与查询源锁死：只有 seeds.yaml 手动种子发查询 + 扩词结果四道
+清洗（bg-remover 实测回归）。
 
 用例里的跑偏样例全部来自 output/bg-remover/candidates.json 的真实污染数据，
 不是凭空编的——闸门阈值（7 词、重叠 >0.5）就是对着这些样例定的。
@@ -6,10 +7,12 @@
 from keyword_research.pipeline import seed
 
 
-def _cand(text, occ=10):
+def _cand(text, occ=10, dim="manual_seed"):
+    # 默认 manual_seed（查询源身份）；测试池来源时显式传 dim。
     return {
-        "text": text, "category": "bg", "source_dimension": "page_title",
-        "source_value": "bg", "occurrence_count": occ, "modifier": None,
+        "text": text, "category": "bg", "source_dimension": dim,
+        "source_value": text if dim == "manual_seed" else "bg",
+        "occurrence_count": occ, "modifier": None,
         "is_expansion": False,
     }
 
@@ -143,20 +146,27 @@ def test_clean_suggestion_direct():
     assert seed.clean_suggestion("anything clean", set()) is not None
 
 
-def test_step_title_seed_never_expands_but_stays_candidate(monkeypatch):
-    # 步骤标题是站内操作指引不是搜索语言：bg-remover 实测「Download the JPEG」
-    # 扩出 13 条下载站弱词（download jpeg viewer 等），其中 6 条混进 gap 选题。
-    c = _cand("Download the JPEG")
-    c["source_dimension"] = "step_title"
-    other = _cand("white background")
-    other["source_dimension"] = "page_title"
+def test_pool_candidates_never_queried_only_manual_seeds_expand(monkeypatch):
+    # 查询源锁死（2026-12 决策）：站内文案（步骤标题/页面标题/FAQ/llms 描述）
+    # 一律不发 Autocomplete 查询——bg-remover 实测「Download the JPEG」扩出 13 条
+    # 下载站弱词（6 条混进 gap 选题）、19 条 step_title 扩词全是弱词。
+    # 只有 seeds.yaml 手动种子（manual_seed）发查询；池内其他来源零查询。
+    pool = [
+        _cand("Download the JPEG", dim="step_title"),
+        _cand("Remove Background Online", dim="page_title"),
+        _cand("Is this really free?", dim="faq"),
+        _cand("Use the compressor tool", dim="llms_page"),
+        _cand("white background"),  # manual_seed
+    ]
 
-    out, calls = _expand(monkeypatch, [c, other],
-                         {"white background": ["white background remover app"]})
+    out, calls = _expand(
+        monkeypatch, pool,
+        {"white background": ["white background remover app"]},
+    )
 
-    # 步骤标题不发扩词查询，普通种子照发
-    assert calls == ["white background"]
+    assert calls == ["white background"]  # 只有手动种子发查询
     texts = [x["text"] for x in out]
-    # 种子本身仍保留为可追溯候选词
+    # 池来源种子全部原样保留为可追溯候选词
     assert "Download the JPEG" in texts
+    assert "Is this really free?" in texts
     assert "white background remover app" in texts

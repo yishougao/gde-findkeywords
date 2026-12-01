@@ -23,6 +23,9 @@ metadata:
    - `--seed-source product-specs --shop <店铺> --category <品类>`：有抓取数据
      的项目（gde-factory 的 product-data-scraper 输出）。gap 需另给 `--site-root`。
 3. `--category` 是输出子目录名，与数据源无关，起个能认出来的名字。
+   Autocomplete 扩词的唯一来源是**运行目录 `seeds.yaml`** 里与 `--category`
+   同名的人工短种子词（每词 2-3 个单词）；未配置的品类不发扩词查询，
+   候选池照常——站内文案/候选词一律不作查询源（停止扩垃圾词）。
 
 常用形态：
 
@@ -48,7 +51,8 @@ keyword-research --category <品类名> --shop <店铺名> --json
 - `.env` 读**运行目录**（不是安装目录）；所有 key 可选，见 `.env.example`。
   `SCRAPER_OUTPUT_ROOT` 覆盖抓取数据根目录。
 - **诊断口诀**：若 `[seed] ... candidates after autocomplete expansion` 的数字与
-  base 相同，先排除两种正常情况——种子全超过 7 词（长句种子不发查询，见
+  base 相同，先排除三种正常情况——该品类在 `seeds.yaml` 未配置（设计如此：
+  零查询）、人工种子全超过 7 词（超长词不发查询，见
   `seed.MAX_SEED_QUERY_WORDS`）或联想结果全被清洗闸拦下（`seed.clean_suggestion`：
   非 ASCII / 超 7 词 / 负向词 / 与种子重叠 ≤ 0.5）。都不是才轮到 Autocomplete
   扩展静默失败（`expand_with_suggestions` 吞异常）。多半是网络——先
@@ -77,9 +81,11 @@ keyword-research --category <品类名> --shop <店铺名> --json
 
 ### 机会分（opportunity）：只在有实测竞争数据时才出数字
 
-公式 `intent_value / (1 + competitor_domain_count)`，意图价值 BOFU 3 / MOFU 2 /
-无标签 1。**关键输入是 Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给
-看似可比的假数字。
+公式 `intent_value / (1 + Σ competitor_weight(domain))`，意图价值 BOFU 3 /
+MOFU 2 / 无标签 1；分母按前 5 竞品域名逐个加权——弱竞品社区域名
+（reddit/quora/forums 等，见 `opportunity.WEAK_COMPETITOR_DOMAINS`）0.5 提分，
+高权重工具巨头（canva/adobe/remove.bg 等）2 降分，中性 1。**关键输入是
+Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比的假数字。
 
 - 分数**只在同一次运行内可比**：不同轮次 SERP 竞争格局不同，跨运行排名无意义。
 - `NOT_SCORED` 占比高 = 本轮 Firecrawl 降级严重，先解决数据源再谈优先级。
@@ -107,7 +113,9 @@ keyword-research --category <品类名> --shop <店铺名> --json
 - `gap → guides`：操作形态词（how to / step），写成步骤教程。
 - `gap → research`：解释/原因形态词（why / what is），写成干货长文。
 - `gap → reviews`：对比形态词（vs / best / alternative），写成评测对比。
-- `covered` 列表：站内已有内容承接（博客文章 **+ 工具页 FAQ/标题/描述**）。
+- `covered` 列表：**正式文章（`src/content/`）已承接**——工具页 FAQ/标题/
+  步骤不计入 covered（否则 passport vs id photos 这类选题会被工具页 FAQ
+  误杀）；工具页只作提示，gap 词带「工具页已提及」标注。
   **选题前扫一眼**——匹配是词集重叠的规则式
   （去停用词、覆盖率 0.6、至少 2 个内容词），Estimated 级判断，可能有误判。
 - 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，

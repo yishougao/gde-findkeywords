@@ -274,11 +274,13 @@ def test_searxng_empty_streak_falls_back_not_circuit_break(monkeypatch):
 def test_downstream_reads_searxng_signal_slot():
     # report._serp_signal 与 opportunity 的回退链都要认 searxng 槽位
     signals = {"searxng": {"status": "ok", "competitor_domain_count": 3,
-                           "competitor_domains": ["a.com"]}}
+                           "competitor_domains": [
+                               "reddit.com", "a.com", "b.com"]}}
     cand = {"text": "kw", "intent_tags": ["BOFU"],
             "difficulty_label": "Measured", "signals": signals}
     opportunity.score_opportunity(cand)
-    assert cand["opportunity"] == 0.75  # 3 / (1 + 3)
+    # 0.5(.reddit) + 1 + 1 = 2.5 → 3 / (1 + 2.5) = 0.86
+    assert cand["opportunity"] == 0.86
 
     out = report.render_competitor_signals_md(
         "c", [{"text": "kw", "signals": signals}], {"status": "not_found"})

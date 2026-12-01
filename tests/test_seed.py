@@ -88,10 +88,11 @@ def test_generate_seed_candidates_respects_max_cap():
 
 
 def test_expand_with_suggestions_inherits_parent_dimension_and_never_blocks():
+    # 查询源锁死后夹具用 manual_seed 身份（seeds.yaml 手动种子）
     base = [{
         "text": "wooden watch box wholesale", "category": "wooden watch box",
-        "source_dimension": "material", "source_value": "木材",
-        "occurrence_count": 90, "modifier": "wholesale", "is_expansion": False,
+        "source_dimension": "manual_seed", "source_value": "wooden watch box wholesale",
+        "occurrence_count": 90, "modifier": None, "is_expansion": False,
     }]
 
     def ok_suggest(query):
@@ -101,8 +102,8 @@ def test_expand_with_suggestions_inherits_parent_dimension_and_never_blocks():
     assert len(expanded) == 2
     new_cand = expanded[1]
     assert new_cand["text"] == "wooden watch box wholesale price"
-    assert new_cand["source_dimension"] == "material"
-    assert new_cand["source_value"] == "木材"
+    assert new_cand["source_dimension"] == "manual_seed"
+    assert new_cand["source_value"] == "wooden watch box wholesale"
     assert new_cand["is_expansion"] is True
 
     def failing_suggest(query):
@@ -118,14 +119,14 @@ def test_expand_with_suggestions_reapplies_cap_after_expansion():
     # 扩展阶段没有自己的上限就是不设上限，autocomplete 返回得越多，真实 API
     # 调用量就越不可控。
     base = [
-        {"text": "seed-high", "category": "widget", "source_dimension": "material",
-         "source_value": "wood", "occurrence_count": 100, "modifier": "wholesale",
+        {"text": "seed-high", "category": "widget", "source_dimension": "manual_seed",
+         "source_value": "seed-high", "occurrence_count": 100, "modifier": None,
          "is_expansion": False},
-        {"text": "seed-mid", "category": "widget", "source_dimension": "material",
-         "source_value": "wood", "occurrence_count": 50, "modifier": "wholesale",
+        {"text": "seed-mid", "category": "widget", "source_dimension": "manual_seed",
+         "source_value": "seed-mid", "occurrence_count": 50, "modifier": None,
          "is_expansion": False},
-        {"text": "seed-low", "category": "widget", "source_dimension": "material",
-         "source_value": "wood", "occurrence_count": 1, "modifier": "wholesale",
+        {"text": "seed-low", "category": "widget", "source_dimension": "manual_seed",
+         "source_value": "seed-low", "occurrence_count": 1, "modifier": None,
          "is_expansion": False},
     ]
 

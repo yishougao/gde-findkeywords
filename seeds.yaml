@@ -1,0 +1,9 @@
+# 人工维护的扩词种子词表——Autocomplete 扩词查询的唯一来源。
+# 约定：每词 2-3 个单词的搜索语言短语（站内文案不进这里，见 seed.load_manual_seeds）。
+# 未配置的品类不发扩词查询；结构仅支持「顶层 `品类:` + 缩进 `- 词`」两级（零依赖最小解析器）。
+bg-remover:
+  - remove background
+  - white background
+  - passport photo
+  - transparent png
+  - compress image

@@ -2,6 +2,7 @@
 
 夹具种子统一用双词（如 "seed word"）——单内容词种子会被
 MIN_EXPAND_CONTENT_TOKENS 闸挡在扩词之外（那是 test_seed_cleaning 的主题）。
+查询源锁死后只有 manual_seed（seeds.yaml 手动种子）发查询，夹具一律用该身份。
 """
 import pytest
 from keyword_research.pipeline import seed
@@ -9,8 +10,8 @@ from keyword_research.pipeline import seed
 
 def _cand(text, occ=10):
     return {
-        "text": text, "category": "widget", "source_dimension": "material",
-        "source_value": "wood", "occurrence_count": occ, "modifier": "wholesale",
+        "text": text, "category": "widget", "source_dimension": "manual_seed",
+        "source_value": text, "occurrence_count": occ, "modifier": None,
         "is_expansion": False,
     }
 
@@ -96,7 +97,7 @@ def test_variant_suggestions_merge_and_inherit_metadata(monkeypatch):
     new = next(c for c in out if c["text"] == "seed word free download")
     assert new["is_expansion"] is True
     assert new["occurrence_count"] == 42
-    assert new["source_dimension"] == "material"
+    assert new["source_dimension"] == "manual_seed"
 
 
 def test_variant_queries_deduped_across_sources(monkeypatch):

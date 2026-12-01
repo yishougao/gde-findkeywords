@@ -2,13 +2,12 @@
 
 回答的问题不是「哪些词有流量」（score 阶段已答），而是「下一篇该写什么」：
 每个候选词比对两类站内已有内容——文章（title/excerpt/tags/seo.keywords）
-与工具页文案（onpage：FAQ/页面标题/描述，来自 site_seeds.coverage_docs），
-标 covered（站内已有内容承接）或 gap（没人写），gap 词给出建议承接集合
-（guides/research/reviews——对应 bg-remover content.schema.yaml 的三个
-collection，写文章选类型 = 放进哪个目录）。
+与工具页文案（onpage：FAQ/页面标题/描述，来自 site_seeds.coverage_docs）。
 
-工具页文案必须参与比对：FAQ 已经在页面上回答过的问题，再标 gap 推荐去写
-新文章是误判（bg-remover 实测：页面 FAQ 被推进 gap 列表）。
+判定语义（2026-12 决策）：covered/gap 只与正式文章（src/content）比对——
+工具页短标题/步骤/FAQ 不算「已有博客承接」，passport vs id photos 这类高价值
+选题不再被工具页 FAQ 误杀进 covered。工具页文案降级为提示：gap 词被工具页
+覆盖时标 onpage_mentioned=<doc id>（不影响 content_status，报告展示）。
 
 匹配是词集重叠的规则式实现（去停用词后按覆盖率判定），不引入 embedding：
 候选词与文章标题同源（都来自站点文案或同一主题），重叠率已经足够区分；
@@ -60,18 +59,18 @@ def analyze(candidates: list[dict], articles: list[dict],
             onpage: list[dict] | None = None) -> dict:
     """给每个候选词就地标注 content_status，并返回汇总统计。
 
-    onpage：工具页文案比对文档（site_seeds.coverage_docs）——FAQ/页面标题等
-    已发布内容也参与覆盖比对，避免把页面上已回答的问题标成 gap。
+    covered/gap 只与正式文章（articles，src/content）比对；onpage（工具页
+    文案）只作提示：gap 词被工具页覆盖时标 onpage_mentioned=<doc id>，
+    不改 content_status（见模块 docstring 判定语义）。
 
-    articles 与 onpage 都为空时返回空统计、不标注——「站内什么内容都没有」
-    时全量 gap 是同义反复，报告价值为零，调用方（cli）据此跳过 gap.md。"""
-    docs = list(articles) + list(onpage or [])
-    if not docs:
-        return {"articles": 0, "onpage": 0, "covered": 0, "gap": 0,
-                "active": False}
+    articles 为空时返回空统计、不标注——没有正式文章可比时全量 gap 是同义
+    反复（工具页不参与判定，自然也不激活），调用方（cli）据此跳过 gap.md。"""
+    if not articles:
+        return {"articles": 0, "onpage": len(onpage or []), "covered": 0,
+                "gap": 0, "active": False}
 
-    doc_tokens = [
-        (doc, tokenize(
+    def tokens_of(doc: dict) -> set[str]:
+        return tokenize(
             " ".join([
                 doc.get("title", ""),
                 doc.get("excerpt", ""),
@@ -79,9 +78,10 @@ def analyze(candidates: list[dict], articles: list[dict],
                 " ".join(doc.get("tags", [])),
                 " ".join(doc.get("keywords", [])),
             ])
-        ))
-        for doc in docs
-    ]
+        )
+
+    article_tokens = [(doc, tokens_of(doc)) for doc in articles]
+    onpage_tokens = [(doc, tokens_of(doc)) for doc in (onpage or [])]
 
     covered = gap_count = 0
     for cand in candidates:
@@ -93,7 +93,7 @@ def analyze(candidates: list[dict], articles: list[dict],
         if len(cand_tokens) < MIN_MATCHED_TOKENS:
             continue
         best_id, best_tokens, best_cov = None, set(), 0.0
-        for doc, tokens in doc_tokens:
+        for doc, tokens in article_tokens:
             cov = coverage(cand_tokens, tokens)
             if cov > best_cov:
                 best_id, best_tokens, best_cov = doc["id"], tokens, cov
@@ -106,6 +106,16 @@ def analyze(candidates: list[dict], articles: list[dict],
             cand["content_status"] = "gap"
             cand["suggested_collection"] = suggest_collection(cand)
             gap_count += 1
+            # 工具页提示（不影响判定，判定语义见模块 docstring）：同一套阈值
+            # 下工具页文案是否已提及该问题，写稿前作参考。
+            hint_id, hint_cov = None, 0.0
+            for doc, tokens in onpage_tokens:
+                cov = coverage(cand_tokens, tokens)
+                if (cov >= COVERAGE_THRESHOLD and cov > hint_cov
+                        and len(cand_tokens & tokens) >= MIN_MATCHED_TOKENS):
+                    hint_id, hint_cov = doc["id"], cov
+            if hint_id:
+                cand["onpage_mentioned"] = hint_id
 
     # 语义主题：只对 gap 词聚合（covered 已有归宿，不需要选题分组）。给每个
     # gap 词标 topic，报告按主题出选题清单——144 个平铺词读不下去。
@@ -132,15 +142,18 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
     ]
     if stats.get("onpage"):
         lines.append(
-            f"- 站内工具页文案：{stats['onpage']} 条（FAQ/标题/描述，算已有内容）"
+            f"- 站内工具页文案：{stats['onpage']} 条（FAQ/标题/描述，"
+            "仅作提示，不计入 covered）"
         )
     lines += [
-        f"- covered（站内已有内容承接）：{stats['covered']}",
+        f"- covered（正式文章已承接）：{stats['covered']}",
         f"- gap（没人写，选题候选）：{stats['gap']}",
         f"- 语义主题：{len(stats.get('topics', []))} 个",
         "",
-        "> 匹配为词集重叠规则式（去停用词，覆盖率阈值 0.6），Estimated 级判断，"
-        "选题前建议人工过一眼 covered 列表确认没有误判。",
+        "> covered 只比对正式文章（src/content）；工具页文案仅作提示"
+        "（onpage_mentioned，不影响判定）。匹配为词集重叠规则式（去停用词，"
+        "覆盖率阈值 0.6），Estimated 级判断，选题前建议人工过一眼 covered "
+        "列表确认没有误判。",
         "",
     ]
 
@@ -195,7 +208,9 @@ def _gap_line(cand: dict) -> str:
         opp_text = " — opp: NOT_SCORED"
     else:
         opp_text = f" — opp: {opp}"
-    return f"**{cand['text']}** — {tags}{geo} — difficulty: {diff}{opp_text}"
+    hint = cand.get("onpage_mentioned")
+    hint_text = f" — 工具页已提及 `{hint}`" if hint else ""
+    return f"**{cand['text']}** — {tags}{geo} — difficulty: {diff}{opp_text}{hint_text}"
 
 
 def _opportunity_sort_key(cand: dict):
