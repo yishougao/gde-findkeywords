@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-方案 A 已完成合入 main（`d262478`，202 测试全绿）：顶层四文件永远是最新一轮镜像（路径不变），每轮自动归档到 `history/<date>_<HHMMSS>/`，`--snapshot` 反转为默认开（新增 `--no-snapshot` 可关），gap.md 过期残留已修（本轮未激活即删）。无待办。
+方案 A 归档改造（`d262478`，202 测试）+ SearXNG 接入 score 回退链（`9d2481c`，211 测试）均已合入 main 并推送。无待办。
 
 ## 本会话完成的工作
 
@@ -24,10 +24,17 @@
 - gap.md 过期残留已修：归档后顶层按本轮实际产出重建，gap 未激活时删掉旧 gap.md。
 - 新增/改测试 5 条（test_report.py 时间戳目录、snapshot 关闭、同秒两轮不覆盖；test_gap.py 归档含 gap.md、过期残留删除），全量 **202 passed**。
 
+## 已完成：SearXNG 接入 score 回退链（commit `9d2481c`）
+
+- 回退链 `serper → searxng → firecrawl`（`score._serp_source`）：`SEARXNG_URL` 配置（`serp_searxng.is_configured()`，cli 注入 run_state）就进链，排在 Firecrawl 前。
+- 级联降级：Serper 额度耗尽且配了 searxng → 切 searxng 打余下的词（不熔断整轮）；searxng 实例不可达/连续 200-空 3 次 → 切 firecrawl；firecrawl 是最后一级，失败才熔断整轮（原行为不变）。
+- 信号槽位 `signals["searxng"]`，下游回退链（`report._serp_signal`、`opportunity`）已同步插入中间层。
+- conftest 新增 autouse 置空 `SEARXNG_URL`（防测试直连自托管实例，与 SERPER_API_KEY 同款约定）。
+- 新增测试 9 条（test_serp_searxng.py：is_configured、三条级联路径、下游槽位、cli 端到端），全量 **211 passed**。
+
 ## 已知残留（不紧急）
 
 - Serper 代理监控/自动重启在用户自己的 infra 仓库（`~/Products/claude-automation/serper-automation`），本仓库只做 80% 配额告警。
-- SearXNG 连接器未接入 score，作为 Serper 额度过期后的免费回退（依据 `docs/serper-dataforseo.md` §2）。
 
 ## 项目约定（速记）
 
