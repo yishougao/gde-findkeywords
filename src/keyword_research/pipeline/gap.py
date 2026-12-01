@@ -86,6 +86,12 @@ def analyze(candidates: list[dict], articles: list[dict],
     covered = gap_count = 0
     for cand in candidates:
         cand_tokens = tokenize(cand["text"])
+        # 单内容词候选（如步骤标题「Download」）永远凑不满 MIN_MATCHED_TOKENS 个
+        # 匹配词，结构性必然判 gap——不标注 content_status，选题清单（gap.md 按
+        # content_status=="gap" 过滤）就不会出现「Download — BOFU」这类垃圾选题；
+        # 候选词本身仍留在 candidates.json 可追溯。
+        if len(cand_tokens) < MIN_MATCHED_TOKENS:
+            continue
         best_id, best_tokens, best_cov = None, set(), 0.0
         for doc, tokens in doc_tokens:
             cov = coverage(cand_tokens, tokens)

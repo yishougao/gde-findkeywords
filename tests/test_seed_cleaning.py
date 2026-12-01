@@ -141,3 +141,22 @@ def test_clean_suggestion_direct():
     assert seed.clean_suggestion("a b c d e f g h", tokens) is None  # 8 词
     # 种子没有内容词时跳过重叠闸（无法判定），其余闸仍生效
     assert seed.clean_suggestion("anything clean", set()) is not None
+
+
+def test_step_title_seed_never_expands_but_stays_candidate(monkeypatch):
+    # 步骤标题是站内操作指引不是搜索语言：bg-remover 实测「Download the JPEG」
+    # 扩出 13 条下载站弱词（download jpeg viewer 等），其中 6 条混进 gap 选题。
+    c = _cand("Download the JPEG")
+    c["source_dimension"] = "step_title"
+    other = _cand("white background")
+    other["source_dimension"] = "page_title"
+
+    out, calls = _expand(monkeypatch, [c, other],
+                         {"white background": ["white background remover app"]})
+
+    # 步骤标题不发扩词查询，普通种子照发
+    assert calls == ["white background"]
+    texts = [x["text"] for x in out]
+    # 种子本身仍保留为可追溯候选词
+    assert "Download the JPEG" in texts
+    assert "white background remover app" in texts

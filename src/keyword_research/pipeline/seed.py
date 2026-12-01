@@ -235,6 +235,12 @@ def expand_with_suggestions(
             continue  # 长句种子：不扩词，仍保留为候选词（见常量注释）
         if len(tokenize(parent["text"])) < MIN_EXPAND_CONTENT_TOKENS:
             continue  # 单内容词种子：联想必然跑偏，见 MIN_EXPAND_CONTENT_TOKENS
+        # 步骤标题种子不扩词：站内操作指引（「Download the JPEG」「Drop the photo」）
+        # 不是搜索语言，Autocomplete 补全的必然是无关词——bg-remover 实测 19 条
+        # step_title 扩词全是弱词（download jpeg viewer、drop a photo on iphone…），
+        # 其中 6 条混进 gap 选题。种子本身仍保留为可追溯候选词。
+        if parent.get("source_dimension") == "step_title":
+            continue
         queries.append((parent["text"], parent))
         if idx >= variant_top_n:
             continue

@@ -61,6 +61,17 @@ def test_inactive_when_no_articles():
     assert "content_status" not in candidates[0]  # 不标注，调用方据此跳过 gap.md
 
 
+def test_single_content_token_candidate_not_annotated():
+    # 单内容词候选（步骤标题「Download」）永远凑不满 MIN_MATCHED_TOKENS 个匹配词，
+    # 结构性必然判 gap——不标注，选题清单就不会出现「Download — BOFU」垃圾条目。
+    candidates = [_cand("Download"), _cand("free online background remover no watermark")]
+    stats = gap.analyze(candidates, [_article()])
+
+    assert "content_status" not in candidates[0]
+    assert stats["gap"] == 1  # 多词候选照常标注
+    assert candidates[1]["content_status"] == "gap"
+
+
 def test_onpage_doc_marks_faq_covered():
     # 页面上已回答的 FAQ 不能再标 gap 推荐去写新文章（bg-remover 实测误判）
     candidates = [_cand("Is this background remover really free?")]
