@@ -111,25 +111,62 @@ def test_competitor_signals_no_degradation_note_on_partial_success(tmp_path):
     assert "a.com" in content
 
 
-def test_snapshot_flag_copies_into_history_dir(tmp_path):
-    candidates = _sample_candidates()
-    clusters = _sample_clusters(candidates)
-    context = {"status": "ok", "source": "Wikimedia Pageviews", "total_views": 1, "note": "n/a"}
-
-    report.write_report(
-        "wooden-watch-box", candidates, clusters, context, snapshot=True, output_root=tmp_path
-    )
+def test_snapshot_by_default_into_timestamped_history_dir(tmp_path):
     import datetime as dt
-    snap_dir = tmp_path / "wooden-watch-box" / "history" / dt.date.today().isoformat()
-    assert (snap_dir / "candidates.json").exists()
-    assert (snap_dir / "clusters.md").exists()
-    assert (snap_dir / "competitor-signals.md").exists()
 
-
-def test_no_snapshot_by_default(tmp_path):
     candidates = _sample_candidates()
     clusters = _sample_clusters(candidates)
     context = {"status": "ok", "source": "Wikimedia Pageviews", "total_views": 1, "note": "n/a"}
 
     report.write_report("wooden-watch-box", candidates, clusters, context, output_root=tmp_path)
+    hist = tmp_path / "wooden-watch-box" / "history"
+    snap_dirs = list(hist.iterdir())
+    assert len(snap_dirs) == 1
+    # 时间戳目录（<date>_<HHMMSS>），同一天多次运行不会互相覆盖
+    stamp = snap_dirs[0].name
+    assert stamp.startswith(dt.date.today().strftime("%Y%m%d") + "_")
+    assert (snap_dirs[0] / "candidates.json").exists()
+    assert (snap_dirs[0] / "clusters.md").exists()
+    assert (snap_dirs[0] / "competitor-signals.md").exists()
+
+
+def test_snapshot_false_skips_history_dir(tmp_path):
+    candidates = _sample_candidates()
+    clusters = _sample_clusters(candidates)
+    context = {"status": "ok", "source": "Wikimedia Pageviews", "total_views": 1, "note": "n/a"}
+
+    report.write_report(
+        "wooden-watch-box", candidates, clusters, context, snapshot=False, output_root=tmp_path
+    )
     assert not (tmp_path / "wooden-watch-box" / "history").exists()
+    # 顶层镜像照常写
+    assert (tmp_path / "wooden-watch-box" / "candidates.json").exists()
+
+
+def test_same_day_runs_get_distinct_history_dirs(tmp_path, monkeypatch):
+    # 时间戳精确到秒：同一秒内两次运行也必须落到不同目录，不互相覆盖
+    import datetime as dt
+
+    stamps = iter([
+        dt.datetime(2026, 12, 1, 10, 0, 0),
+        dt.datetime(2026, 12, 1, 10, 0, 1),
+    ])
+
+    class _FakeDatetime:
+        @classmethod
+        def now(cls):
+            return next(stamps)
+
+    import types
+    monkeypatch.setattr(report, "dt", types.SimpleNamespace(datetime=_FakeDatetime))
+
+    candidates = _sample_candidates()
+    clusters = _sample_clusters(candidates)
+    context = {"status": "ok", "source": "Wikimedia Pageviews", "total_views": 1, "note": "n/a"}
+
+    report.write_report("wooden-watch-box", candidates, clusters, context, output_root=tmp_path)
+    report.write_report("wooden-watch-box", candidates, clusters, context, output_root=tmp_path)
+
+    hist = tmp_path / "wooden-watch-box" / "history"
+    names = sorted(p.name for p in hist.iterdir())
+    assert names == ["20261201_100000", "20261201_100001"]

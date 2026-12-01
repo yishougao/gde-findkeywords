@@ -153,20 +153,40 @@ def test_report_writes_gap_md_only_when_active(tmp_path):
 
 
 def test_snapshot_includes_gap_md(tmp_path):
-    import datetime as dt
-
     from keyword_research.pipeline import report
 
     candidates = [_cand("x", content_status="gap", suggested_collection="research")]
     clusters = [{"cluster_key": "k", "cluster_label": "l", "candidates": candidates}]
     context = {"status": "not_found", "source": "Wikimedia Pageviews", "note": "n/a"}
 
-    report.write_report("c", candidates, clusters, context, snapshot=True,
+    report.write_report("c", candidates, clusters, context,
                         output_root=tmp_path,
                         gap_stats={"articles": 1, "covered": 0, "gap": 1,
                                    "active": True})
-    snap = tmp_path / "c" / "history" / dt.date.today().isoformat()
-    assert (snap / "gap.md").exists()
+    snap_dirs = list((tmp_path / "c" / "history").iterdir())
+    assert len(snap_dirs) == 1
+    assert (snap_dirs[0] / "gap.md").exists()
+
+
+def test_stale_gap_md_removed_when_gap_inactive(tmp_path):
+    # 上一轮 gap 激活写了 gap.md，新一轮 gap 未激活：旧文件必须删掉，
+    # 否则顶层镜像里留着过期的选题报告误导读者。
+    from keyword_research.pipeline import report
+
+    candidates = [_cand("x", content_status="gap", suggested_collection="research")]
+    clusters = [{"cluster_key": "k", "cluster_label": "l", "candidates": candidates}]
+    context = {"status": "not_found", "source": "Wikimedia Pageviews", "note": "n/a"}
+
+    report.write_report("c", candidates, clusters, context, output_root=tmp_path,
+                        gap_stats={"articles": 1, "covered": 0, "gap": 1,
+                                   "active": True})
+    assert (tmp_path / "c" / "gap.md").exists()
+
+    report.write_report("c", candidates, clusters, context, output_root=tmp_path,
+                        gap_stats={"active": False})
+    assert not (tmp_path / "c" / "gap.md").exists()
+    # 三件套照常是最新镜像
+    assert (tmp_path / "c" / "candidates.json").exists()
 
 
 def test_cli_site_pages_run_produces_gap_md(fixture_site, tmp_path, monkeypatch):

@@ -60,7 +60,7 @@ def load_seeds(
 def run(
     shop: str,
     category: str,
-    snapshot: bool = False,
+    snapshot: bool = True,
     output_root: Path | None = None,
     sleep_seconds: float | None = None,
     seed_source: str = "product-specs",
@@ -241,7 +241,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile", choices=tuple(classify.PROFILES), default=None,
         help="意图分类信号集（默认按 seed-source 推导：b2b / consumer）",
     )
-    parser.add_argument("--snapshot", action="store_true", help="额外存一份历史快照")
+    parser.add_argument(
+        "--no-snapshot", action="store_true",
+        help="不归档历史快照（默认每轮自动归档到 history/<date>_<HHMMSS>/）",
+    )
     parser.add_argument(
         "--output-dir", default=None,
         help="输出根目录（默认 report.OUTPUT_ROOT，即 CWD 下 output/）",
@@ -276,7 +279,7 @@ def main(argv=None) -> int:
     output_root = Path(args.output_dir) if args.output_dir else None
     site_root = Path(args.site_root) if args.site_root else None
     run_kwargs = dict(
-        snapshot=args.snapshot, output_root=output_root, sleep_seconds=args.sleep,
+        snapshot=not args.no_snapshot, output_root=output_root, sleep_seconds=args.sleep,
         seed_source=args.seed_source, site_root=site_root, profile=args.profile,
         alphabet_soup=args.alphabet_soup,
         intent_templates=seed.INTENT_TEMPLATES if args.intent_templates else (),

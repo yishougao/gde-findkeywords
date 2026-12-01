@@ -123,37 +123,40 @@ def write_report(
     candidates: list[dict],
     clusters: list[dict],
     category_context: dict,
-    snapshot: bool = False,
+    snapshot: bool = True,
     output_root: Path = OUTPUT_ROOT,
     gap_stats: dict | None = None,
 ) -> None:
     """gap_stats 由 pipeline.gap.analyze 返回；active=True 时额外写 gap.md
-    （选题排期报告）。不传或未激活时行为与原版三文件完全一致。"""
+    （选题排期报告）。
+
+    顶层四文件永远是最新一轮的镜像（路径不变，读者零改动）；每轮归档一份
+    完整副本到 history/<date>_<HHMMSS>/（时间戳解决同日多次运行互相覆盖），
+    snapshot=False 可关。本轮没产出的文件（如 gap 未激活时的 gap.md）会从
+    顶层删掉，不留上一轮的过期残留。"""
     category_dir = output_root / category
     category_dir.mkdir(parents=True, exist_ok=True)
 
-    (category_dir / "candidates.json").write_text(
-        json.dumps(candidates, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    (category_dir / "clusters.md").write_text(
-        render_clusters_md(category, clusters), encoding="utf-8"
-    )
-    (category_dir / "competitor-signals.md").write_text(
-        render_competitor_signals_md(category, candidates, category_context), encoding="utf-8"
-    )
-
-    written = ["candidates.json", "clusters.md", "competitor-signals.md"]
+    files = {
+        "candidates.json": json.dumps(candidates, indent=2, ensure_ascii=False),
+        "clusters.md": render_clusters_md(category, clusters),
+        "competitor-signals.md": render_competitor_signals_md(
+            category, candidates, category_context
+        ),
+    }
     if gap_stats and gap_stats.get("active"):
         from . import gap  # 局部 import 避免 report↔gap 无谓的模块级耦合
-        (category_dir / "gap.md").write_text(
-            gap.render_gap_md(category, candidates, gap_stats), encoding="utf-8"
-        )
-        written.append("gap.md")
+        files["gap.md"] = gap.render_gap_md(category, candidates, gap_stats)
+
+    for name, content in files.items():
+        (category_dir / name).write_text(content, encoding="utf-8")
+    stale_gap = category_dir / "gap.md"
+    if "gap.md" not in files and stale_gap.exists():
+        stale_gap.unlink()
 
     if snapshot:
-        snap_dir = category_dir / "history" / dt.date.today().isoformat()
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        snap_dir = category_dir / "history" / stamp
         snap_dir.mkdir(parents=True, exist_ok=True)
-        for name in written:
-            (snap_dir / name).write_text(
-                (category_dir / name).read_text(encoding="utf-8"), encoding="utf-8"
-            )
+        for name, content in files.items():
+            (snap_dir / name).write_text(content, encoding="utf-8")
