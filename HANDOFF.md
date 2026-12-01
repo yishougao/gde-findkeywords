@@ -4,7 +4,7 @@
 
 ## 一句话状态
 
-6 条弱残留扩词已清理并合入 main（`d9e7bd3`，200 测试全绿）；**当前待办：输出目录「每轮覆盖」改「归档追加」的方案 A 已提给用户，等确认后开工**。
+方案 A 已完成合入 main（`d262478`，202 测试全绿）：顶层四文件永远是最新一轮镜像（路径不变），每轮自动归档到 `history/<date>_<HHMMSS>/`，`--snapshot` 反转为默认开（新增 `--no-snapshot` 可关），gap.md 过期残留已修（本轮未激活即删）。无待办。
 
 ## 本会话完成的工作
 
@@ -16,17 +16,13 @@
    - 已用真实 candidates.json 核对：6 条残留扩词 + 裸 Download 全部被新规则拦住。
 3. **commit 习惯确认**：HANDOFF.md 已入库（`27553f8`）；`docs/free-google-tools.md` 是用户自己的，**不要提交**；`output/` 不进 git。
 
-## 当前进行中：输出目录覆盖 → 归档追加（等用户确认方案）
+## 已完成：输出目录覆盖 → 归档追加（commit `d262478`）
 
-**背景**：`report.write_report` 每次 `write_text` 直接覆盖顶层四文件，旧报告重跑即丢；`--snapshot` 可选且 `history/<date>` 同一天多次运行也覆盖；另有 gap.md 在新一轮 gap 未激活时既不写不删的过期残留 bug。
-
-**已提方案（用户尚未回复选哪个）**：
-
-- **方案 A（推荐，已详细展开给用户）**：顶层四文件永远是最新一轮镜像（路径不变，run_summary/测试/人工阅读零改动）；每轮完整四文件自动归档到 `output/<category>/history/<date>_<HHMMSS>/`（时间戳解决同日覆盖）；`--snapshot` 反转为默认开、新增 `--no-snapshot`；顺手修 gap.md 过期残留（归档后顶层按本轮实际产出重建，缺的文件删掉）。改动约 30 行，report.py + cli.py + 新测试。
-- 方案 B（每轮独立时间戳目录 + latest 指针）：所有现有读者都要改，不推荐。
-- 方案 C（candidates.json 跨轮按词合并）：语义完全不同，是另一个功能，除非用户明确要。
-
-**关键约束**：`run_summary`（cli.py L193）读 `root / category / "candidates.json"` 固定路径，现有多个测试同读该路径——顶层路径不能变。
+- 顶层四文件永远是最新一轮镜像（路径不变，run_summary/测试/人工阅读零改动）。
+- 每轮完整四文件自动归档到 `output/<category>/history/<date>_<HHMMSS>/`（时间戳解决同日覆盖）。
+- `--snapshot` 反转为默认开，新增 `--no-snapshot`；`write_report(snapshot=True)` 默认。
+- gap.md 过期残留已修：归档后顶层按本轮实际产出重建，gap 未激活时删掉旧 gap.md。
+- 新增/改测试 5 条（test_report.py 时间戳目录、snapshot 关闭、同秒两轮不覆盖；test_gap.py 归档含 gap.md、过期残留删除），全量 **202 passed**。
 
 ## 已知残留（不紧急）
 
