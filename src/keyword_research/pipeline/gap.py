@@ -32,6 +32,25 @@ COVERAGE_THRESHOLD = 0.6
 MIN_MATCHED_TOKENS = 2
 
 
+def split_blacklist(candidates: list[dict],
+                    blacklist: set[str]) -> tuple[list[dict], list[tuple[dict, str]]]:
+    """按黑名单把候选切成 (保留, 剔除)。剔除对为 [(candidate, 命中词条目)]。
+
+    过滤点在扩词之后、打分之前（cli 接线）——被拉黑的词不烧 SERP 额度、
+    不进 clusters.md / competitor-signals.md / candidates.json，只在 gap.md
+    文末留名单（透明可核对）。"""
+    if not blacklist:
+        return candidates, []
+    kept, removed = [], []
+    for cand in candidates:
+        hit = _blacklist_hit(cand["text"], blacklist)
+        if hit:
+            removed.append((cand, hit))
+        else:
+            kept.append(cand)
+    return kept, removed
+
+
 def load_blacklist(path: Path) -> set[str]:
     """运行目录 blacklist.txt：每行一个词/短语，`#` 注释与空行忽略，小写归一。
 
@@ -89,30 +108,52 @@ def coverage(cand_tokens: set[str], article_tokens: set[str]) -> float:
     return len(cand_tokens & article_tokens) / len(cand_tokens)
 
 
+# 「for 人群/场景」→ 导购（reviews）的场景词表。只认清单内的词：
+# "transparent png for stickers" 这类用途查询不属于导购，泛匹配 " for "
+# 会把 use-case 词全劫持进 reviews。
+FOR_SCENARIOS = frozenset({
+    "baby", "babies", "kids", "children", "women", "men", "wedding",
+    "bride", "groom", "friend", "friends", "her", "him", "christmas",
+    "birthday", "newborn", "couples", "girl", "girls", "boy", "boys",
+    "mom", "dad", "mother", "father", "parents", "wife", "husband",
+    "daughter", "son", "holiday", "holidays", "anniversary", "valentine",
+    "toddler", "teachers", "graduation",
+})
+
+
 def suggest_collection(candidate: dict) -> str:
-    """gap 词的建议承接集合（bg-remover 三集合）：
+    """gap 词的建议承接集合（按形态路由到三个 content collection）：
 
-    reviews ← 对比/排行形态（vs、compare、best、alternative）
-    guides  ← 操作形态（how to / how do / step）
-    research← 解释/原因形态（why、what is）与其余信息词
+    reviews ← 导购/横向评测形态：对比（vs/compare/best/alternative）、
+      评测（review）、价格带（under）、渠道（amazon/etsy…）、定制
+      （custom/personalized/with photo）、for 人群/场景（for baby…）
+    guides  ← 指南/科普形态：how to、ideas、plans、guide、choosing、caring
+    research← 行业研究与其余：trends、market、解释类、光杆名词
 
-    只对 gap 有意义；covered 词站内已有内容，不需要建议。"""
+    判定顺序：导购强特征 → 指南 → for 场景 → research——「how to choose an
+    urn for ashes」含 for 但形态是教程，必须先被 guides 接住。"""
     text = candidate["text"].lower()
-    if (
-        " vs " in f" {text} "
-        or "compare" in text or "comparison" in text
-        or text.startswith("best ") or "alternative" in text
-    ):
+    padded = f" {text} "
+    if (" vs " in padded or "compare" in text or "comparison" in text
+            or text.startswith("best ") or "alternative" in text
+            or "review" in text or " under " in padded
+            or "amazon" in text or "etsy" in text or "ebay" in text
+            or "walmart" in text or " custom " in padded
+            or "personalized" in text or "with photo" in text):
         return "reviews"
-    if text.startswith("how to") or text.startswith("how do") or "step by step" in text:
+    if (text.startswith("how to") or text.startswith("how do")
+            or "step by step" in text or " ideas" in padded
+            or "plans" in text or "guide" in text or "choosing" in text
+            or "caring" in text):
         return "guides"
+    if any(f" for {w} " in padded for w in FOR_SCENARIOS):
+        return "reviews"
     return "research"
 
 
 def analyze(candidates: list[dict], articles: list[dict],
             onpage: list[dict] | None = None,
-            ignore_covered: bool = False,
-            blacklist: set[str] | None = None) -> dict:
+            ignore_covered: bool = False) -> dict:
     """给每个候选词就地标注 content_status，并返回汇总统计。
 
     covered/gap 只与正式文章（articles，src/content）比对；onpage（工具页
@@ -124,9 +165,8 @@ def analyze(candidates: list[dict], articles: list[dict],
     covered（burlnest 实测：under 100 / with photo 等钱袋子词被 11 篇占位文
     承接），重写时这些词必须全部回吐为选题。
 
-    blacklist（运行目录 blacklist.txt）：gap 路径上命中噪音词条的候选降级为
-    content_status="blacklisted"——不进选题清单（topics/gap 段），单独列在
-    报告文末。只作用于 gap 路径：本就 covered 的词保持 covered 不动。
+    噪音词不在这里处理：blacklist 在扩词后、打分前由 split_blacklist 上游
+    剔除（省 SERP 额度），gap 阶段拿到的已是干净候选。
 
     articles 为空时返回空统计、不标注——没有正式文章可比时全量 gap 是同义
     反复（工具页不参与判定，自然也不激活），调用方（cli）据此跳过 gap.md。"""
@@ -148,7 +188,7 @@ def analyze(candidates: list[dict], articles: list[dict],
     article_tokens = [(doc, tokens_of(doc)) for doc in articles]
     onpage_tokens = [(doc, tokens_of(doc)) for doc in (onpage or [])]
 
-    covered = gap_count = blacklisted = 0
+    covered = gap_count = 0
     for cand in candidates:
         cand_tokens = tokenize(cand["text"])
         # 单内容词候选（如步骤标题「Download」）永远凑不满 MIN_MATCHED_TOKENS 个
@@ -170,12 +210,6 @@ def analyze(candidates: list[dict], articles: list[dict],
                 covered += 1
                 continue
         # gap 路径（ignore_covered 时全部候选走这里）
-        hit = _blacklist_hit(cand["text"], blacklist or set())
-        if hit:
-            cand["content_status"] = "blacklisted"
-            cand["blacklist_entry"] = hit  # 命中的词条目，报告展示
-            blacklisted += 1
-            continue
         cand["content_status"] = "gap"
         cand["suggested_collection"] = suggest_collection(cand)
         gap_count += 1
@@ -190,9 +224,8 @@ def analyze(candidates: list[dict], articles: list[dict],
         if hint_id:
             cand["onpage_mentioned"] = hint_id
 
-    # 语义主题：只对 gap 词聚合（covered 已有归宿，blacklisted 是噪音，都不需要
-    # 选题分组）。给每个 gap 词标 topic，报告按主题出选题清单——144 个平铺词
-    # 读不下去。
+    # 语义主题：只对 gap 词聚合（covered 已有归宿，不需要选题分组）。给每个
+    # gap 词标 topic，报告按主题出选题清单——144 个平铺词读不下去。
     gap_words = [c for c in candidates if c.get("content_status") == "gap"]
     topic_groups = topics.group_topics([c["text"] for c in gap_words])
     member_topic = {}
@@ -204,7 +237,7 @@ def analyze(candidates: list[dict], articles: list[dict],
 
     return {"articles": len(articles), "onpage": len(onpage or []),
             "covered": covered, "gap": gap_count,
-            "blacklisted": blacklisted, "ignore_covered": ignore_covered,
+            "ignore_covered": ignore_covered,
             "active": True, "topics": topic_groups}
 
 
@@ -229,7 +262,7 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
     if stats.get("blacklisted"):
         lines.append(
             f"- 已按 blacklist.txt 剔除的噪音词：{stats['blacklisted']} 个"
-            "（降级为 blacklisted，列于文末，不进选题清单）"
+            "（打分前上游剔除，名单见文末）"
         )
     lines += [
         f"- 语义主题：{len(stats.get('topics', []))} 个",
@@ -271,15 +304,12 @@ def render_gap_md(category: str, candidates: list[dict], stats: dict) -> str:
             lines.append(f"- {_gap_line(cand)}")
         lines.append("")
 
-    noise = [c for c in candidates
-             if c.get("content_status") == "blacklisted"]
+    noise = stats.get("blacklisted_words") or []
     if noise:
         lines.append(f"## 已剔除噪音词（blacklist.txt，{len(noise)}）")
         lines.append("")
-        for cand in noise:
-            lines.append(
-                f"- {cand['text']}（命中 `{cand['blacklist_entry']}`）"
-            )
+        for item in noise:
+            lines.append(f"- {item['text']}（命中 `{item['entry']}`）")
         lines.append("")
 
     covered = [c for c in candidates if c.get("content_status") == "covered"]

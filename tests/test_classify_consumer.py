@@ -87,3 +87,39 @@ def test_cluster_label_product_specs_branch_unchanged():
     ]
     clusters = cluster_candidates(candidates)
     assert clusters[0]["cluster_label"] == "wooden watch box · 300pcs"
+
+
+def test_affiliate_mode_wholesale_not_bofu():
+    # sale 是 wholesale 的子串——affiliate 模式词面规则不含 sale，
+    # B2B 词不能被误标 BOFU（burlnest 实测踩过）
+    cand = classify_candidate(
+        {"text": "wooden gift box wholesale", "is_expansion": True},
+        profile="consumer", site_mode="affiliate")
+    assert "BOFU" not in cand["intent_tags"]
+
+
+def test_affiliate_mode_price_band_and_audience_words():
+    cand = classify_candidate(
+        {"text": "wooden gift box under 100", "is_expansion": True},
+        profile="consumer", site_mode="affiliate")
+    assert "BOFU" in cand["intent_tags"]
+
+    cand = classify_candidate(
+        {"text": "keepsake box for wedding", "is_expansion": True},
+        profile="consumer", site_mode="affiliate")
+    assert "MOFU" in cand["intent_tags"]  # " for " 场景词
+
+
+def test_b2b_mode_bulk_is_bofu():
+    cand = classify_candidate(
+        {"text": "wooden watch box bulk", "is_expansion": True},
+        profile="b2b", site_mode="b2b")
+    assert "BOFU" in cand["intent_tags"]
+
+
+def test_site_mode_defaults_follow_profile():
+    # 不显式传 site_mode：consumer→affiliate、b2b→b2b
+    cand = classify_candidate(
+        {"text": "wooden gift box under 100", "is_expansion": True},
+        profile="consumer")
+    assert "BOFU" in cand["intent_tags"]

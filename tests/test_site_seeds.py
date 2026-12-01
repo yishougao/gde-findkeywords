@@ -207,5 +207,15 @@ def test_load_real_bg_remover_site():
     assert any(s["text"].endswith("?") for s in seeds)
     # 每条种子可追溯（spec Requirement 1）
     assert all(s.get("source_file") for s in seeds)
-    # 文章 frontmatter 进种子
-    assert any(s["category"] == "blog" for s in seeds)
+    # 文章 frontmatter 不进种子（src/content 只做 covered 查重，见 load_seeds）
+    assert not any(s.get("source_file", "").startswith("src/content/")
+                   for s in seeds)
+
+
+def test_load_seeds_excludes_article_material(fixture_site):
+    # 文章标题/摘要不做候选（长句打分烧 SERP、进 gap 是垃圾选题）——
+    # src/content 只服务 gap 阶段的 covered 查重
+    label, seeds = site_seeds.load_seeds(fixture_site, "shedbg")
+    assert seeds
+    assert all(not s["source_file"].startswith("src/content/")
+               for s in seeds)

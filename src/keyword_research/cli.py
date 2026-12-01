@@ -69,6 +69,7 @@ def run(
     alphabet_soup: bool = False,
     intent_templates: tuple[str, ...] = (),
     ignore_covered: bool = False,
+    site_mode: str | None = None,
 ) -> int:
     """对一个品类跑完整流水线。返回进程退出码（见模块 docstring）。
 
@@ -77,14 +78,28 @@ def run(
     默认参数值，def 时绑定会让测试的 monkeypatch 失效。
     alphabet_soup / intent_templates 为可选扩词变体（默认关，见 seed 模块
     常量 VARIANT_TOP_N / INTENT_TEMPLATES）。
+    site_mode 为 None 时按 profile 推导（consumer→affiliate、b2b→b2b）。
     """
     if sleep_seconds is None:
         sleep_seconds = CALL_SLEEP_SECONDS
     try:
         label, candidates = load_seeds(seed_source, shop, category, site_root)
-    except (seed.SeedDataMissingError, site_seeds.SiteSeedsMissingError) as exc:
+    except seed.SeedDataMissingError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except site_seeds.SiteSeedsMissingError as exc:
+        # 站点种子一个都没有、但 seeds.yaml 配了人工种子：允许纯人工种子起步
+        # （整站重写场景——文章不再做候选后，无工具页的站点可能只剩人工种子）。
+        manual = seed.load_manual_seeds(category)
+        if seed_source != "site-pages" or not manual:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        label, candidates = category, []
+        print(
+            f"[seed] no site seeds; starting from {len(manual)} manual "
+            "seeds (seeds.yaml)",
+            file=sys.stderr,
+        )
 
     print(f"[seed] {len(candidates)} base candidates generated", file=sys.stderr)
 
@@ -106,9 +121,25 @@ def run(
     )
     print(f"[seed] {len(candidates)} candidates after autocomplete expansion", file=sys.stderr)
 
+    # 黑名单上游过滤：扩词后、打分前剔除——被拉黑的词不烧 SERP 额度、
+    # 不进 clusters/competitor-signals/candidates，名单留 gap.md 文末。
+    blacklist = gap.load_blacklist(Path.cwd() / "blacklist.txt")
+    candidates, blacklisted_removed = gap.split_blacklist(candidates, blacklist)
+    if blacklisted_removed:
+        print(
+            f"[blacklist] {len(blacklisted_removed)} noise words removed "
+            "before scoring (blacklist.txt)",
+            file=sys.stderr,
+        )
+
     if profile is None:
         profile = DEFAULT_PROFILE[seed_source]
-    candidates = [classify.classify_candidate(c, profile=profile) for c in candidates]
+    if site_mode is None:
+        site_mode = classify.SITE_MODE_FOR.get(profile, "affiliate")
+    candidates = [
+        classify.classify_candidate(c, profile=profile, site_mode=site_mode)
+        for c in candidates
+    ]
 
     run_state = {
         "firecrawl_degraded": False,
@@ -172,11 +203,15 @@ def run(
     if gap_site is not None:
         articles = site_seeds.load_articles(gap_site)
         onpage = site_seeds.coverage_docs(gap_site)
-        blacklist = gap.load_blacklist(Path.cwd() / "blacklist.txt")
         gap_stats = gap.analyze(scored, articles, onpage=onpage,
-                                ignore_covered=ignore_covered,
-                                blacklist=blacklist)
+                                ignore_covered=ignore_covered)
         if gap_stats["active"]:
+            # 剔除名单从上游带下来（词已不在 candidates 里），报告文末留档
+            gap_stats["blacklisted"] = len(blacklisted_removed)
+            gap_stats["blacklisted_words"] = [
+                {"text": cand["text"], "entry": entry}
+                for cand, entry in blacklisted_removed
+            ]
             print(
                 f"[gap] {gap_stats['covered']} covered / {gap_stats['gap']} gap "
                 f"vs {gap_stats['articles']} articles + "
@@ -187,12 +222,6 @@ def run(
                 print(
                     "[gap] ignore-covered: existing articles treated as "
                     "rewrite targets, covered comparison disabled",
-                    file=sys.stderr,
-                )
-            if gap_stats.get("blacklisted"):
-                print(
-                    f"[gap] blacklist: {gap_stats['blacklisted']} noise words "
-                    "excluded from topics (blacklist.txt)",
                     file=sys.stderr,
                 )
 
@@ -239,10 +268,6 @@ def run_summary(shop: str, category: str, **kwargs) -> dict:
             summary["covered_count"] = sum(
                 1 for c in candidates if c.get("content_status") == "covered"
             )
-            summary["blacklisted_count"] = sum(
-                1 for c in candidates
-                if c.get("content_status") == "blacklisted"
-            )
     return summary
 
 
@@ -281,6 +306,11 @@ def build_parser() -> argparse.ArgumentParser:
              "吞掉高价值选题，全部候选回吐为 gap）",
     )
     parser.add_argument(
+        "--site-mode", choices=classify.SITE_MODES, default=None,
+        help="站点模式：affiliate=C 端导购/联盟内容站、b2b=采购批发站"
+             "（缺省按 profile 推导：consumer→affiliate、b2b→b2b）",
+    )
+    parser.add_argument(
         "--json", action="store_true", dest="as_json",
         help="stdout 输出机器可读 JSON 摘要（进度仍走 stderr）",
     )
@@ -315,6 +345,7 @@ def main(argv=None) -> int:
         alphabet_soup=args.alphabet_soup,
         intent_templates=seed.INTENT_TEMPLATES if args.intent_templates else (),
         ignore_covered=args.ignore_covered,
+        site_mode=args.site_mode,
     )
     if args.as_json:
         summary = run_summary(args.shop, args.category, **run_kwargs)

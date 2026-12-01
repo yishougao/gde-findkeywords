@@ -26,6 +26,8 @@
 """
 from __future__ import annotations
 
+import re
+
 # 本包标签语义的价值阶梯（不是上游四类的逐字翻译，见模块 docstring）
 INTENT_VALUE = {"BOFU": 3, "MOFU": 2}
 UNTAGGED_VALUE = 1
@@ -39,6 +41,20 @@ WEAK_COMPETITOR_DOMAINS = (
 )
 # 高权重工具巨头：占满前 5 说明该词是工具站 branded 战场，降分。
 GIANT_TOOL_DOMAINS = ("canva.com", "adobe.com", "remove.bg", "photoroom.com")
+
+# 品牌导航词判定的平台豁免：平台上挂的是「任意卖家的商品」，前排是平台
+# 不等于某品牌占满——cat urn etsy 是渠道词不是品牌词，不能误伤。
+# 社群/UGC 复用 WEAK_COMPETITOR_DOMAINS（reddit/pinterest 等），这里补渠道平台。
+MARKETPLACE_DOMAINS = (
+    "amazon.com", "etsy.com", "ebay.com", "walmart.com", "aliexpress.com",
+    "wayfair.com", "overstock.com", "target.com",
+)
+# 品牌导航词折扣：前排竞品全是「候选词同名品牌站」时，新站抢不过官网，
+# 机会分打折，避免 westpack / gateway 这类词霸占选题排序。
+BRAND_DISCOUNT = 0.2
+# 参与品牌匹配的候选词最短长度：wood/box 这类短泛词会把 woodcraft.com
+# 之类正常竞品误判成品牌站，5 字符起（westpack/gateway/hobby 都 ≥5）。
+MIN_BRAND_TOKEN = 5
 
 WEIGHT_WEAK = 0.5
 WEIGHT_NEUTRAL = 1.0
@@ -74,6 +90,32 @@ def intent_value(tags: list[str]) -> int:
     return max(INTENT_VALUE.get(tag, UNTAGGED_VALUE) for tag in tags)
 
 
+def _is_platform_domain(domain: str) -> bool:
+    """平台域名（渠道/UGC）豁免品牌判定——平台上是任意卖家，不是某品牌。"""
+    d = domain.lower()
+    if d.startswith("www."):
+        d = d[4:]
+    return (any(_domain_matches(d, p) for p in WEAK_COMPETITOR_DOMAINS)
+            or any(_domain_matches(d, p) for p in MARKETPLACE_DOMAINS))
+
+
+def brand_navigational(text: str, domains: list[str]) -> bool:
+    """前排竞品全是「候选词同名品牌站」→ 品牌导航词（新站抢不过官网）。
+
+    判定：至少 1 个非平台域名，且**所有**非平台域名都含候选词里某个
+    ≥5 字符的词。比「域名数 ≤ 2」更准——gateway pet memorial urns 的前 3
+    个域名全是 gateway 家族，按域名数规则会漏，按同名规则全中。
+    """
+    non_platform = [d for d in domains if not _is_platform_domain(d)]
+    if not non_platform:
+        return False
+    words = {w for w in re.findall(r"[a-z0-9]+", text.lower())
+             if len(w) >= MIN_BRAND_TOKEN}
+    if not words:
+        return False
+    return all(any(w in d.lower() for w in words) for d in non_platform)
+
+
 def score_opportunity(candidate: dict) -> dict:
     """就地标注 opportunity（float 或 NOT_SCORED）与 intent_value。
 
@@ -106,9 +148,13 @@ def score_opportunity(candidate: dict) -> dict:
         # 信号只有 count 没有域名列表（旧数据/简化构造）：按中性权重折算，
         # 退化为旧公式，不虚构区分度。
         effective = float(serp.get("competitor_domain_count", 0))
-    candidate["opportunity"] = round(
-        candidate["intent_value"] / (1 + max(0.0, effective)), 2
+    opportunity = candidate["intent_value"] / (1 + max(0.0, effective))
+    candidate["brand_navigational"] = bool(
+        domain_list and brand_navigational(candidate["text"], domain_list)
     )
+    if candidate["brand_navigational"]:
+        opportunity *= BRAND_DISCOUNT
+    candidate["opportunity"] = round(opportunity, 2)
     # 派生分：输入是 Measured（竞争）+ Calculated（意图规则），如实标 Calculated
     candidate["opportunity_evidence"] = "Calculated"
     candidate.pop("opportunity_reason", None)

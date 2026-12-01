@@ -27,16 +27,16 @@ ROUTE_TO_SLUG = {
 }
 
 # 种子权重：进入 expand 阶段前按 occurrence_count 排序截断（MAX_CANDIDATES），
-# 权重决定站点文案多时优先保留哪些——页面标题与文章标题是搜索词形态最好的。
+# 权重决定站点文案多时优先保留哪些——页面标题是搜索词形态最好的。
+# 文章标题/摘要不做候选（2026-12 决策）：长句送去 SERP 是烧额度，进 gap 又是
+# 垃圾选题——src/content 只服务 covered 查重（gap.load_articles）。
 WEIGHTS = {
     "page_title": 10,
-    "article_title": 8,
     "page_description": 6,
     "llms_page": 6,
     "faq": 5,
     "step_title": 4,
     "use_case": 3,
-    "article_excerpt": 2,
 }
 
 # 页面描述取第一句：整段两句话对 Autocomplete 不是有效种子（补不出短语）。
@@ -240,24 +240,6 @@ def self_keywords(front: dict) -> list[str]:
     return []
 
 
-def article_seeds(articles: list[dict]) -> list[dict]:
-    """文章标题与摘要作为种子；category 统一 'blog'，cluster 按 collection 分。"""
-    seeds = []
-    for article in articles:
-        collection = article["collection"]
-        item = _seed(article["title"], "blog", collection, collection,
-                     "article_title", article["path"])
-        if item:
-            seeds.append(item)
-        if article["excerpt"]:
-            item = _seed(_first_sentence(article["excerpt"]), "blog",
-                         collection, collection, "article_excerpt",
-                         article["path"])
-            if item:
-                seeds.append(item)
-    return seeds
-
-
 def coverage_docs(site_root: Path) -> list[dict]:
     """工具页文案（页面标题/描述、FAQ/步骤/用例、llms 页面行）作为 gap 阶段的
     「站内已有内容」比对文档。
@@ -290,6 +272,11 @@ def coverage_docs(site_root: Path) -> list[dict]:
 def load_seeds(site_root: Path, category: str) -> tuple[str, list[dict]]:
     """站点全部种子来源的汇总入口。返回 (label, candidates)。
 
+    只收**页面文案**（title/description、FAQ/步骤、llms 描述）——文章标题与
+    摘要不进候选池（长句打分烧 SERP、进 gap 是垃圾选题），src/content 只在
+    gap 阶段做 covered 查重。站点一个页面文案都没有时报 SiteSeedsMissingError
+    （cli 会检查 seeds.yaml 人工种子能否兜底）。
+
     label 用于 score_category_context 的品类关注度查询：优先 llms.txt 首行
     标题（站点名），拿不到用运行级 category 兜底。
     """
@@ -301,12 +288,11 @@ def load_seeds(site_root: Path, category: str) -> tuple[str, list[dict]]:
     seeds.extend(extract_page_copy(site_root))
     seeds.extend(extract_secondscreen(site_root))
     seeds.extend(extract_llms(site_root))
-    seeds.extend(article_seeds(load_articles(site_root)))
     if not seeds:
         raise SiteSeedsMissingError(
             f"no seed sources found under {site_root} "
             "(expected src/pages/*.astro, src/components/SecondScreen.astro, "
-            "public/llms.txt, or src/content/*/*.md)"
+            "or public/llms.txt)"
         )
 
     # 文本级去重（保留权重更高的来源）：同一句可能同时出现在 FAQ 与 llms 描述。

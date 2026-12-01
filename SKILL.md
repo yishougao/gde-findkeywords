@@ -45,8 +45,12 @@ keyword-research --category <品类名> --shop <店铺名> --json
 
 `--site-root` 指向目标站点仓库（含 `src/content/`、`src/pages/` 的那个根）；
 `--category` 只是输出子目录名，起个能认出来的即可。
-运行目录若有 `blacklist.txt`（每行一个词/短语，`#` 注释），gap 命中噪音的
-候选自动降级为 blacklisted——不进选题清单，单独列在 gap.md 文末。
+`--site-mode affiliate|b2b` 选站点商业模式（缺省按 profile 推导：consumer→
+affiliate、b2b→b2b），决定搜索语言词的意图词面规则——affiliate 认渠道/价格带/
+定制/人群场景，b2b 认 bulk/私有标签。
+运行目录若有 `blacklist.txt`（每行一个词/短语，`#` 注释），**扩词后、打分前**
+剔除命中词——不烧 SERP 额度、不进 clusters/competitor-signals/candidates.json，
+名单只在 gap.md 文末留档。噪音词是发现一个补一个。
 
 ## Headless 契约（服务器/cron 场景）
 
@@ -95,9 +99,15 @@ MOFU 2 / 无标签 1；分母按前 5 竞品域名逐个加权——弱竞品社
 Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比的假数字。
 
 - **搜索语言词按词面补标意图**：manual_seed 与 Autocomplete 扩展词没有
-  modifier 信号、profile 又标不上时，`classify.SURFACE_RULES` 按词面追加
-  （best/vs/price/amazon/etsy → BOFU；ideas/guide/diy → MOFU），只补缺不
-  重复。站内操作文案不套用该规则。
+  modifier 信号、profile 又标不上时，`classify.SURFACE_RULES[site_mode]`
+  按词面追加，只补缺不重复；站内操作文案不套用。规则按站点模式分两套——
+  affiliate 认渠道/价格带/定制/人群（**故意不含 sale**：它是 wholesale 的
+  子串，会把 B2B 词误标 BOFU），b2b 认 bulk/私有标签。
+- **品牌导航词打折**（`opportunity.brand_navigational`）：前排竞品全是
+  「候选词同名品牌站」（所有非平台域名都含候选词里 ≥5 字符的词）时机会分
+  ×0.2——westpack/gateway 这类词新站抢不过官网，别让虚高分霸占选题排序。
+  渠道/UGC 平台（amazon/etsy/pinterest…）豁免判定：`cat urn etsy` 是渠道词
+  不是品牌词。
 
 - 分数**只在同一次运行内可比**：不同轮次 SERP 竞争格局不同，跨运行排名无意义。
 - `NOT_SCORED` 占比高 = 本轮 Firecrawl 降级严重，先解决数据源再谈优先级。
@@ -122,9 +132,18 @@ Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比�
 - **「选题主题」段是主体**：gap 词按语义聚合（词面相似度 + IDF 加权 + 贪心
   质心分配），一个主题 ≈ 一篇可写的稿子。组内按机会分降序，头部即该主题下
   最该先写的词。
-- `gap → guides`：操作形态词（how to / step），写成步骤教程。
-- `gap → research`：解释/原因形态词（why / what is），写成干货长文。
-- `gap → reviews`：对比形态词（vs / best / alternative），写成评测对比。
+- `gap → guides`：指南/科普形态（how to / ideas / plans / guide /
+  choosing / caring），写成教程或灵感清单。
+- `gap → reviews`：导购/横向评测形态（vs / best / review / 价格带 under /
+  渠道 amazon·etsy / 定制 custom·personalized / for 人群场景），写成导购
+  评测。判定顺序：导购强特征 → 指南 → for 场景 → research——
+  「how to choose an urn for ashes」必须落 guides，「transparent png for
+  stickers」这种用途词不被 for 劫持进 reviews。
+- `gap → research`：行业研究与其余（trends / market / 解释类 / 光杆名词），
+  写成干货长文。
+- **文章标题/摘录不做候选**（2026-12 决策）：长句送去 SERP 是烧额度，进 gap
+  是垃圾选题——src/content 只服务 covered 查重。站点没有页面文案但 seeds.yaml
+  配了人工种子时，自动从纯人工种子起步（stderr 见 `[seed] no site seeds`）。
 - `covered` 列表：**正式文章（`src/content/`）已承接**——工具页 FAQ/标题/
   步骤不计入 covered（否则 passport vs id photos 这类选题会被工具页 FAQ
   误杀）；工具页只作提示，gap 词带「工具页已提及」标注。
@@ -136,17 +155,21 @@ Estimated 时一律 `NOT_SCORED`**——宁可不给分，也不给看似可比�
   回吐为选题。真文章在站上时不要加——covered 是省流的「已写过」清单。
 - **`blacklist.txt`（运行目录）管噪音词**：Autocomplete 联想会扩出跨行业
   同名词（tattoo/stl/lyrics/osrs/美工刀……），分数再高也没法挂联盟链接。
-  命中黑名单的 gap 候选降级为 `blacklisted`，不进选题清单，报告文末列出
-  命中的词条目；covered 路径不受影响。噪音词是发现一个补一个——新词库跑出
-  新噪声就往里加一行。
+  过滤在**扩词后、打分前**执行（`gap.split_blacklist`，cli 接线）：命中词不
+  烧 SERP、不进 clusters/competitor-signals/candidates.json，名单只在 gap.md
+  文末留档（含命中的词条目）。噪音词是发现一个补一个——新词库跑出新噪声
+  就往里加一行。
 - 建议集合对应 bg-remover 的三个 content collection；其他项目的集合名不同，
   按目标项目实际的目录结构映射，不要硬套。
 - 主题标签是**词频 × IDF** 挑出来的代表词，不是语义摘要——读不懂就点开看
   组内成员词，别凭标签猜主题。
-- **组内可能混入只共享一个泛词的词**（实测出现过 `why are my photos not
-  live anymore` 混进 resume 照片组）：贪心质心按处理顺序建簇，噪声词先到
-  就会建立噪声质心。这是规则式聚类的 Estimated 级局限——选题时按组内**多数**
-  成员判断主题，个别离群词自行剔除，不要因为一个离群词否定整组。
+- **运行内 DF>40% 的泛词自动剔除**（`topics.drop_high_df_tokens`）：box/gift
+  这类全站高频词不参与主题相似度——否则它们会把 pet ashes 组与 gift box 组
+  缝在一起（burlnest 实测串味）。站点级停用词不需要手维护，每次运行自动发现；
+  8 条以下的小运行不过滤。
+- **组内仍可能混入离群词**（规则式聚类的 Estimated 级局限）：贪心质心按处理
+  顺序建簇，噪声词先到就会建立噪声质心——选题时按组内**多数**成员判断主题，
+  个别离群词自行剔除，不要因为一个离群词否定整组。
 
 ## 与其他技能的接力
 

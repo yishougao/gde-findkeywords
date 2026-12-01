@@ -1,6 +1,9 @@
-"""blacklist：运行目录黑名单加载、gap 降级与报告渲染。"""
-from pathlib import Path
+"""blacklist：运行目录黑名单加载、打分前上游剔除与报告留档。
 
+设计（2026-12 优化）：过滤点在扩词后、打分前（cli 用 split_blacklist 接线）——
+被拉黑的词不烧 SERP、不进 clusters/competitor-signals/candidates.json，
+名单只在 gap.md 文末留档（stats.blacklisted_words）。
+"""
 from keyword_research.pipeline import gap
 
 
@@ -32,38 +35,29 @@ def test_load_blacklist_missing_file_is_empty(tmp_path):
     assert gap.load_blacklist(tmp_path / "nope.txt") == set()
 
 
-def test_blacklisted_gap_word_degraded_and_counted():
-    candidates = [
-        _cand("dog memorial tattoo ideas"),
-        _cand("wooden keepsake box for ashes"),
-    ]
-    stats = gap.analyze(candidates, [_article()],
-                        blacklist={"tattoo"})
+def test_split_blacklist_removes_noise_and_keeps_rest():
+    noise = _cand("dog memorial tattoo ideas")
+    keep = _cand("wooden keepsake box for ashes")
+    kept, removed = gap.split_blacklist(
+        [noise, keep], {"tattoo"})
 
-    assert candidates[0]["content_status"] == "blacklisted"
-    assert candidates[0]["blacklist_entry"] == "tattoo"
-    assert "suggested_collection" not in candidates[0]
-    assert candidates[1]["content_status"] == "gap"
-    assert stats["gap"] == 1
-    assert stats["blacklisted"] == 1
+    assert kept == [keep]
+    assert removed == [(noise, "tattoo")]
 
 
-def test_blacklist_phrase_and_plural_tolerance():
+def test_split_blacklist_phrase_and_plural_tolerance():
     # 词条按原样词序连续匹配 + 单复数容错：box cutter 命中 cutters
-    candidates = [_cand("personalized box cutters for gifts")]
-    stats = gap.analyze(candidates, [_article()],
-                        blacklist={"box cutter"})
-    assert candidates[0]["content_status"] == "blacklisted"
-    assert stats["blacklisted"] == 1
+    noise = _cand("personalized box cutters for gifts")
+    kept, removed = gap.split_blacklist([noise], {"box cutter"})
+    assert kept == []
+    assert removed[0][1] == "box cutter"
 
 
-def test_blacklist_does_not_touch_covered_words():
-    # 黑名单只作用于 gap 路径：本就 covered 的词保持 covered
-    candidates = [_cand("pet memorial urn tattoo")]
-    stats = gap.analyze(candidates, [_article()],
-                        blacklist={"tattoo"})
-    assert candidates[0]["content_status"] == "covered"
-    assert stats["blacklisted"] == 0
+def test_split_blacklist_empty_blacklist_is_passthrough():
+    cands = [_cand("anything")]
+    kept, removed = gap.split_blacklist(cands, set())
+    assert kept is cands
+    assert removed == []
 
 
 def test_ignore_covered_returns_words_as_gap():
@@ -78,29 +72,17 @@ def test_ignore_covered_returns_words_as_gap():
     assert "covered_by" not in candidates[0]
 
 
-def test_ignore_covered_with_blacklist_combined():
-    candidates = [
-        _cand("pet memorial urns for cats"),
-        _cand("dog memorial tattoo ideas"),
-    ]
-    stats = gap.analyze(candidates, [_article()],
-                        ignore_covered=True, blacklist={"tattoo"})
-    assert stats["gap"] == 1
-    assert stats["blacklisted"] == 1
-    assert candidates[0]["content_status"] == "gap"
-    assert candidates[1]["content_status"] == "blacklisted"
-
-
 def test_render_gap_md_blacklist_section():
+    # 剔除名单经 stats.blacklisted_words 传入（词已不在 candidates 里）
     candidates = [
         _cand("wooden keepsake box", content_status="gap",
               suggested_collection="research", intent_tags=[],
               geo_friendly=False, difficulty_label="Measured"),
-        _cand("dog memorial tattoo ideas", content_status="blacklisted",
-              blacklist_entry="tattoo", intent_tags=[],
-              geo_friendly=False, difficulty_label="Measured"),
     ]
     stats = {"articles": 11, "covered": 0, "gap": 1, "blacklisted": 1,
+             "blacklisted_words": [
+                 {"text": "dog memorial tattoo ideas", "entry": "tattoo"},
+             ],
              "ignore_covered": True, "active": True, "topics": []}
 
     md = gap.render_gap_md("burlnest", candidates, stats)
@@ -108,9 +90,8 @@ def test_render_gap_md_blacklist_section():
     assert "已按 blacklist.txt 剔除的噪音词：1 个" in md
     assert "## 已剔除噪音词（blacklist.txt，1）" in md
     assert "dog memorial tattoo ideas（命中 `tattoo`）" in md
-    # 噪音词不进 gap 选题段
+    # 名单只在文末出现一次，不混进选题段
     assert md.count("dog memorial tattoo ideas") == 1
-    assert "--ignore-covered 已忽略现有文章" in md
 
 
 def test_render_gap_md_ignore_covered_header():

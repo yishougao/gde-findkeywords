@@ -267,3 +267,24 @@ def test_cli_product_specs_run_has_no_gap_md(tmp_path, monkeypatch):
 
     assert exit_code == 0
     assert not (tmp_path / "wooden-watch-box" / "gap.md").exists()
+
+
+def test_suggest_collection_affiliate_routing():
+    # 导购形态（2026-12 重写）：价格带/渠道/定制/人群场景 → reviews
+    assert gap.suggest_collection(_cand("wooden gift box under 100")) == "reviews"
+    assert gap.suggest_collection(_cand("cat urn etsy")) == "reviews"
+    assert gap.suggest_collection(_cand("memory box for baby")) == "reviews"
+    assert gap.suggest_collection(_cand("keepsake box custom")) == "reviews"
+    # 指南形态 → guides；ideas 先于 for 场景判定（gift ideas for friend 是清单教程）
+    assert gap.suggest_collection(_cand("memory box ideas")) == "guides"
+    assert gap.suggest_collection(_cand("pet loss gift ideas for friend")) == "guides"
+    # how to 先于 for：教程形态不被场景词劫持
+    assert gap.suggest_collection(
+        _cand("how to choose a pet urn for ashes")) == "guides"
+    # 光杆名词与行业词 → research
+    assert gap.suggest_collection(_cand("pet ashes jewellery uk")) == "research"
+
+
+def test_suggest_collection_use_case_not_hijacked_by_for():
+    # "for + 非场景词" 不进 reviews：用途查询留给 research/guides
+    assert gap.suggest_collection(_cand("transparent png for stickers")) == "research"

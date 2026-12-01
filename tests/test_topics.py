@@ -110,3 +110,34 @@ def test_render_gap_md_has_topic_section_and_opportunity(monkeypatch):
     assert "NOT_SCORED" in md          # Estimated 词如实标 NOT_SCORED
     assert "opp: 1.5" in md or "opp: " in md  # Measured 词出数字
     assert "## covered" not in md      # 本例无 covered
+
+
+def test_drop_high_df_tokens_removes_omnipresent_words():
+    # 10 条里 "box"/"cat" 出现 8 次（80% > 40%）→ 被滤掉；低频词保留
+    token_sets = ([{"box", "cat", f"urn{i}"} for i in range(8)]
+                  + [{"zebra", "yacht"}] * 2)
+    dropped = topics.drop_high_df_tokens(token_sets)
+    assert all("box" not in ts and "cat" not in ts for ts in dropped[:8])
+    assert dropped[0] == {"urn0"}
+    assert dropped[8] == {"zebra", "yacht"}
+
+
+def test_drop_high_df_tokens_skips_small_runs():
+    # 小样本不做 DF 过滤（8 条以下），口径不因词少而漂移
+    token_sets = [{"box", "cat"}] * 5
+    assert topics.drop_high_df_tokens(token_sets) is token_sets
+
+
+def test_group_topics_not_bridged_by_high_df_word():
+    # "gift" 出现率 80%：不过滤时两组会因它缝在一起（burlnest 实测串味），
+    # 过滤后 A=cat urn、B=gift box、C=zebra 各自成组
+    texts = (["gift cat urn"] * 4 + ["gift box set"] * 4
+             + ["zebra yacht"] * 2)
+    groups = topics.group_topics(texts)
+
+    for g in groups:
+        members = set(g["members"])
+        assert not ({"gift cat urn"} <= members
+                    and {"gift box set"} <= members), g
+    assert len(groups) == 3
+

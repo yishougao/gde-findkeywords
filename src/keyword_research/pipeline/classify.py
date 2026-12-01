@@ -30,16 +30,34 @@ GEO_QUESTION_STARTS = [
     "how much", "should i", "what happens", "when to",
 ]
 
+# 站点模式（--site-mode）：affiliate=C 端导购/内容站（Amazon/Etsy 联盟），
+# b2b=采购/批发站。决定搜索语言词的词面意图规则；profile 信号集仍按
+# seed-source 推导（consumer↔affiliate、b2b↔b2b 的默认对应见 SITE_MODE_FOR）。
+SITE_MODES = ("affiliate", "b2b")
+SITE_MODE_FOR = {"consumer": "affiliate", "b2b": "b2b"}
+
 # 搜索语言词的词面补标（manual_seed + is_expansion 专用）。Autocomplete 联想词
 # 没有 modifier 信号、人工种子又多是光杆名词短语，profile 信号（站内操作词
 # 为主）对它们几乎全部失灵——burlnest 实测 162 个扩展词 0 标签，机会分的
 # 意图维度整轮失效（intent_value 恒为 1）。这里按词面规则补标，只在对应维度
 # 尚未被 profile 标上时追加，不改任何已有判定。
+#
+# affiliate：C 端购买意图词面（渠道/价格带/定制/人群场景）。**不含 sale**——
+#   wholesale 是它的子串，会把 B2B 词误标成 BOFU（burlnest 实测踩过）。
+# b2b：批发采购词面（wholesale/oem/moq 由 profile 信号覆盖，这里补 bulk 等）。
 SURFACE_RULES = {
-    "BOFU": ["best", "vs", "price", "cheap", "buy", "sale", "discount",
-             "amazon", "etsy", "ebay", "walmart"],
-    "MOFU": ["ideas", "inspiration", "guide", "diy", "how to", "quotes",
-             "sayings", "meaning", "examples"],
+    "affiliate": {
+        "BOFU": ["best", " vs ", "price", "cheap", "buy", "discount",
+                 "amazon", "etsy", "ebay", "walmart", " under ",
+                 " custom ", "personalized", "with photo"],
+        "MOFU": ["ideas", "guide", "diy", "how to", "quotes", "sayings",
+                 "meaning", "examples", "plans", "choosing", "caring",
+                 " for "],
+    },
+    "b2b": {
+        "BOFU": ["bulk", "private label"],
+        "MOFU": ["ideas", "guide", "how to"],
+    },
 }
 
 
@@ -50,8 +68,11 @@ def _is_search_language(candidate: dict) -> bool:
     )
 
 
-def classify_candidate(candidate: dict, profile: str = "b2b") -> dict:
+def classify_candidate(candidate: dict, profile: str = "b2b",
+                       site_mode: str | None = None) -> dict:
     signals = PROFILES[profile]
+    if site_mode is None:
+        site_mode = SITE_MODE_FOR.get(profile, "affiliate")
     text = candidate["text"].lower()
     intent_tags = []
     if any(sig in text for sig in signals["bofu"]):
@@ -59,7 +80,7 @@ def classify_candidate(candidate: dict, profile: str = "b2b") -> dict:
     if any(sig in text for sig in signals["mofu"]):
         intent_tags.append("MOFU")
     if _is_search_language(candidate):
-        for tag, rules in SURFACE_RULES.items():
+        for tag, rules in SURFACE_RULES[site_mode].items():
             if tag not in intent_tags and any(sig in text for sig in rules):
                 intent_tags.append(tag)
     geo_friendly = text.strip().endswith("?") or any(

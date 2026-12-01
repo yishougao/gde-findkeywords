@@ -112,3 +112,50 @@ def test_count_only_signal_falls_back_to_neutral_weights():
     opportunity.score_opportunity(cand)
     assert cand["opportunity"] == 0.75
     assert "opportunity_detail" not in cand
+
+
+def _serper_cand(text, domains):
+    return {
+        "text": text, "intent_tags": [], "difficulty_label": "Measured",
+        "signals": {"serper": {
+            "competitor_domains": domains,
+            "competitor_domain_count": len(domains),
+        }},
+    }
+
+
+def test_brand_navigational_discount():
+    # 前排只有品牌官网 → 导航词，机会分 ×0.2（westpack 实测 0.5 → 0.1）
+    cand = _serper_cand("wooden gift boxes westpack", ["www.westpack.com"])
+    opportunity.score_opportunity(cand)
+
+    assert cand["brand_navigational"] is True
+    assert cand["opportunity"] == 0.1  # 1/(1+1) × 0.2
+
+
+def test_brand_check_survives_multi_domain_same_brand():
+    # gateway 前 3 个域名全是 gateway 家族：域名数 >2 也照样识别
+    cand = _serper_cand("gateway pet memorial urns", [
+        "www.gatewaypetmemorial.com", "gatewaypetcemetery.com",
+        "gatewaypetaftercare.com",
+    ])
+    opportunity.score_opportunity(cand)
+    assert cand["brand_navigational"] is True
+
+
+def test_platform_domains_exempt_from_brand_check():
+    # cat urn etsy：前排是渠道平台，不是品牌站——不打折
+    cand = _serper_cand("cat urn etsy", ["www.etsy.com"])
+    opportunity.score_opportunity(cand)
+
+    assert cand["brand_navigational"] is False
+    assert cand["opportunity"] == 0.5  # 1/(1+1)，无折扣
+
+
+def test_mixed_competitors_not_flagged_as_brand():
+    # 非平台域名不含候选词（≥5 字符）→ 正常竞争，不判品牌
+    cand = _serper_cand("jewelry box wood",
+                        ["brusso.com", "www.woodcraft.com", "www.amazon.com"])
+    opportunity.score_opportunity(cand)
+    assert cand["brand_navigational"] is False
+

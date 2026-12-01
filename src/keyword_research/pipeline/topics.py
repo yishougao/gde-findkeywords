@@ -31,6 +31,30 @@ DEFAULT_THRESHOLD = 0.15
 # 普通 Jaccard 与 IDF 加权的配比
 PLAIN_WEIGHT = 0.6
 IDF_WEIGHT = 0.4
+# 运行内 DF 过滤：出现率超过此值的泛词不参与相似度（burlnest 实测 "box"/
+# "gift" 把 pet ashes 组与 gift box 组缝在一起——IDF 只压加权项，0.6 权重的
+# 普通 Jaccard 照样被泛词拉高）。候选太少的运行不做过滤。
+DF_MAX_RATIO = 0.4
+MIN_WORDS_FOR_DF_FILTER = 8
+
+
+def drop_high_df_tokens(token_sets: list[set[str]]) -> list[set[str]]:
+    """剔除运行内出现率 > DF_MAX_RATIO 的泛词（站点级通用停用词自动发现）。
+
+    全被滤空的词回退原集合：它与已过滤质心没有低频词交集时相似度为 0，
+    自然落单，不会重新架桥；两个同为回退的同类词（如 "gift box set" 与
+    "gift box"）仍能靠原集合互聚。"""
+    if len(token_sets) < MIN_WORDS_FOR_DF_FILTER:
+        return token_sets
+    n = len(token_sets)
+    df: Counter = Counter()
+    for tokens in token_sets:
+        df.update(tokens)
+    high_df = {t for t, count in df.items() if count / n > DF_MAX_RATIO}
+    if not high_df:
+        return token_sets
+    dropped = [{t for t in ts if t not in high_df} for ts in token_sets]
+    return [f or o for f, o in zip(dropped, token_sets)]
 
 
 def compute_idf(token_sets: list[set[str]]) -> dict[str, float]:
@@ -77,7 +101,7 @@ def group_topics(texts: list[str], threshold: float = DEFAULT_THRESHOLD) -> list
     """
     if not texts:
         return []
-    token_sets = [tokenize(t) for t in texts]
+    token_sets = drop_high_df_tokens([tokenize(t) for t in texts])
     idf = compute_idf(token_sets)
 
     # 每簇维护 token 并集作为质心（贪心分配时与"簇的画像"比，不与单条比）
