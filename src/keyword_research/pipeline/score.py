@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..connectors import openpagerank, pageviews, wiki_search
+from ..connectors import openpagerank, pageviews, serper, wiki_search
 from ..connectors._errors import QuotaExceededError, TransientError, firecrawl_search
 from . import usage_ledger
 from .textnorm import tokenize
@@ -78,26 +78,47 @@ EMPTY_STREAK_LIMIT = 3
 
 def score_candidate(candidate: dict, run_state: dict) -> dict:
     """`run_state` 在整个运行期间跨候选词共享：
-    {"firecrawl_degraded": bool, "openpagerank_key": str | None,
-     "transient_streak": int, "empty_streak": int, "degrade_reason": str | None}
+    {"firecrawl_degraded": bool, "serper_key": str | None,
+     "openpagerank_key": str | None, "transient_streak": int,
+     "empty_streak": int, "degrade_reason": str | None}
+
+    SERP 源选择：`serper_key` 非空走 Serper（付费，.env 的 SERPER_API_KEY），
+    否则走 Firecrawl keyless。两条路径抛同款异常（QuotaExceeded/Transient）、
+    写同一个信号槽位语义（signals["serper"] / signals["firecrawl"]，下游读取
+    用 report._serp_signal 的回退序），熔断与降级逻辑完全共用。
     """
     signals: dict = {}
+    signal_key = "serper" if run_state.get("serper_key") else "firecrawl"
 
     if run_state["firecrawl_degraded"]:
-        signals["firecrawl"] = {"status": "skipped_degraded"}
+        signals[signal_key] = {"status": "skipped_degraded"}
         candidate["difficulty_label"] = "Estimated"
         candidate["signals"] = signals
         return candidate
 
     try:
-        result = firecrawl_search(candidate["text"], limit=5)
+        if signal_key == "serper":
+            result = serper.search(candidate["text"], run_state["serper_key"])
+            # Serper 的 organic 是平铺列表（url 键已归一），借 extract 的
+            # data-as-list 分支解析，不另写一套域名提取。
+            domains = extract_competitor_domains(
+                {"data": result.get("organic") or []}
+            )
+            source = "serper.dev Google SERP"
+        else:
+            result = firecrawl_search(candidate["text"], limit=5)
+            domains = extract_competitor_domains(result)
+            source = "firecrawl.dev SERP search"
         run_state["transient_streak"] = 0
-        if usage_ledger.record_call(LEDGER_PATH, "firecrawl"):
-            run_state.setdefault("quota_warnings", set()).add("firecrawl")
-        domains = extract_competitor_domains(result)
-        signals["firecrawl"] = {
+        # 缓存命中不消耗上游额度，不入账——否则 TTL 内重跑会虚增调用数，
+        # 额度台账失真（serper 走 _cache，firecrawl 响应无 from_cache 字段）。
+        if not result.get("from_cache") and usage_ledger.record_call(
+            LEDGER_PATH, signal_key
+        ):
+            run_state.setdefault("quota_warnings", set()).add(signal_key)
+        signals[signal_key] = {
             "status": "ok",
-            "source": "firecrawl.dev SERP search",
+            "source": source,
             "competitor_domain_count": len(domains),
             "competitor_domains": domains,
         }
@@ -127,7 +148,7 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
     except QuotaExceededError:
         run_state["firecrawl_degraded"] = True
         run_state["degrade_reason"] = "quota_exceeded"
-        signals["firecrawl"] = {"status": "quota_exceeded"}
+        signals[signal_key] = {"status": "quota_exceeded"}
         difficulty_label = "Estimated"
     except TransientError:
         run_state["transient_streak"] = run_state.get("transient_streak", 0) + 1
@@ -135,7 +156,7 @@ def score_candidate(candidate: dict, run_state: dict) -> dict:
             # 持续限流而非抖动：熔断整轮，避免逐词付 ~125s 的退避代价
             run_state["firecrawl_degraded"] = True
             run_state["degrade_reason"] = "transient_streak"
-        signals["firecrawl"] = {"status": "transient_failure_after_retry"}
+        signals[signal_key] = {"status": "transient_failure_after_retry"}
         difficulty_label = "Estimated"
 
     candidate["signals"] = signals

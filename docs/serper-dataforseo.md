@@ -23,7 +23,7 @@
 | Firecrawl | 免费 keyless | SERP 竞品域名 | ~1000 credits/月 | ✅ 已接入，**实测 3 次空结果即熔断** |
 | Open PageRank | 免费 key（注册） | 域名权威度 | 免费额度 | ✅ 已接入 |
 | Wikipedia Pageviews | **免费 keyless** | 品类关注度 | 无限 | ✅ 已接入 |
-| **Serper** | **付费（含 2,500 免费）** | **Google SERP 真实结果** | 免费送 2,500 次，之后按次 | ⬜ 待注册 |
+| **Serper** | **付费（含 2,500 免费）** | **Google SERP 真实结果** | 免费送 2,500 次，之后按次 | ✅ **已接入 score**（key 优先，未配置回退 Firecrawl） |
 | **DataForSEO** | **付费** | **精准搜索量、竞品词库反查** | 按量计费 | ⬜ 备用，暂不注册 |
 
 ### 关键差异
@@ -56,8 +56,11 @@ SERPER_API_KEY=你的密钥
 SERPER_API_KEY=
 ```
 
-> ⚠️ **尚未写接入代码**：当前 `score.py` 只认 Firecrawl + SearXNG，`SERPER_API_KEY`
-> 填了也不会生效。接入是下一步开发任务。
+> ✅ **接入完成**：`connectors/serper.py` + `score.py` 的 Serper 优先路径。
+> `.env` 配置 `SERPER_API_KEY` 后，score 逐词查 Serper（信号写
+> `signals["serper"]`）；未配置自动回退 Firecrawl keyless，不影响运行。
+> 响应缓存在 `.cache/`（TTL 内重跑零扣额度）。额度耗尽（401/402/403）时
+> 与 Firecrawl 同款熔断降级，报告照常产出。
 
 ## 4. 注意
 

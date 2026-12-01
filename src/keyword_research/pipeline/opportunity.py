@@ -52,11 +52,11 @@ def score_opportunity(candidate: dict) -> dict:
         candidate["opportunity_evidence"] = "Estimated"
         return candidate
 
-    domains = (
-        candidate.get("signals", {})
-        .get("firecrawl", {})
-        .get("competitor_domain_count", 0)
-    )
+    # SERP 信号槽位按源回退（与 report._serp_signal 同序）：有 SERPER_API_KEY
+    # 时 score 写 signals["serper"]，否则写 signals["firecrawl"]。
+    signals = candidate.get("signals") or {}
+    serp = signals.get("serper") or signals.get("firecrawl") or {}
+    domains = serp.get("competitor_domain_count", 0)
     candidate["opportunity"] = round(
         candidate["intent_value"] / (1 + max(0, domains)), 2
     )
